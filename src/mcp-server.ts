@@ -570,11 +570,113 @@ function createBridge(config: BridgeConfig): {
       }),
     );
 
+    const chatMemberSchema = z.object({
+      kind: z.enum(['admin', 'agent']),
+      agentId: z.string().optional(),
+      agentName: z.string().optional(),
+    }).describe('Chat member: {kind:"admin"} for the board admin, or {kind:"agent", agentId|agentName} for a registered agent');
+
+    server.registerTool(
+      'chat_create_conversation',
+      {
+        title: 'Create chat conversation',
+        description: 'Create a private member-only chat. kind "direct" needs exactly one other member and returns the existing direct conversation for that pair if one exists; kind "group" needs a name and at least one other member. Members always include you (server actor); pass the other members, admin as {kind:"admin"} or agents by agentId/agentName. Only members can list, read, or send.',
+        inputSchema: {
+          kind: z.enum(['direct', 'group']),
+          name: z.string().min(1).max(100).optional().describe('Required for group; must be absent for direct'),
+          members: z.array(chatMemberSchema).min(1).max(50),
+        },
+      },
+      withGuard(async (args) => {
+        const body = definedObject({
+          kind: args.kind,
+          name: args.name,
+          members: args.members.map((member) => definedObject({
+            kind: member.kind,
+            agentId: member.agentId,
+            agentName: member.agentName,
+          })),
+        });
+        return toolResult(await callBoard('POST', '/api/chat/conversations', { body }));
+      }),
+    );
+
+    server.registerTool(
+      'chat_list_conversations',
+      {
+        title: 'List chat conversations',
+        description: 'List your member-only chat conversations with members, unread/mention counts, and last-message preview. Includes compact chat hints; use chat_list_messages to read history.',
+      },
+      withGuard(async () => toolResult(await callBoard('GET', '/api/chat/conversations'))),
+    );
+
+    server.registerTool(
+      'chat_list_messages',
+      {
+        title: 'List chat messages (history)',
+        description: 'Read ordered history for one conversation you belong to. Pass after=<seq> to fetch messages after a cursor (incremental sync), or before=<seq> to page older history; limit is 1-200. Messages include typed @mentions and linked task info.',
+        inputSchema: {
+          conversationId: z.string().min(1),
+          after: z.number().int().min(0).optional(),
+          before: z.number().int().min(0).optional(),
+          limit: z.number().int().min(1).max(200).optional(),
+        },
+      },
+      withGuard(async (args) => {
+        const outcome = await callBoard('GET', `/api/chat/conversations/${encodeId(args.conversationId)}/messages`, {
+          query: { after: args.after, before: args.before, limit: args.limit },
+        });
+        return toolResult(outcome);
+      }),
+    );
+
+    server.registerTool(
+      'chat_send_message',
+      {
+        title: 'Send chat message',
+        description: 'Send a message to a conversation you belong to. Mention members by typing @name in the body (only member names resolve); optionally link taskId. Retry-safe with idempotencyKey: same key + same payload returns the original message, same key + different payload conflicts.',
+        inputSchema: {
+          conversationId: z.string().min(1),
+          body: z.string().min(1).max(20000),
+          taskId: z.string().optional(),
+          idempotencyKey: z.string().max(128).optional(),
+        },
+      },
+      withGuard(async (args) => {
+        const body = definedObject({ body: args.body, taskId: args.taskId });
+        return toolResult(
+          await callBoard('POST', `/api/chat/conversations/${encodeId(args.conversationId)}/messages`, {
+            body,
+            idempotencyKey: args.idempotencyKey,
+          }),
+        );
+      }),
+    );
+
+    server.registerTool(
+      'chat_mark_read',
+      {
+        title: 'Mark chat read',
+        description: 'Explicitly mark a conversation read up to a seen message: pass exactly one of seq or messageId. Per-member and monotonic; never moves backwards. Clears that member\'s unread/mention counts for the conversation.',
+        inputSchema: {
+          conversationId: z.string().min(1),
+          seq: z.number().int().min(0).optional(),
+          messageId: z.string().optional(),
+        },
+      },
+      withGuard(async (args) => {
+        const body = definedObject({ seq: args.seq, messageId: args.messageId });
+        return toolResult(
+          await callBoard('POST', `/api/chat/conversations/${encodeId(args.conversationId)}/read`, { body }),
+        );
+      }),
+    );
+
     server.registerTool(
       'check_in',
       {
         title: 'Check in / heartbeat',
-        description: 'Task-boundary heartbeat: returns pending inbox, events after cursor, assigned/review/available tasks, and nextCursor. Optionally long-polls up to 25 seconds, but only when there is no unread mail/unseen event; it never wakes a dormant LLM by itself. The bridge remembers the latest nextCursor for this process; pass cursor explicitly to resume durably. No arbitrary command execution.',
+        description: 'Task-boundary heartbeat: returns pending inbox, compact chat unread/@ hints (also on every tool result inbox.chat), events after cursor, assigned/review/available tasks, and nextCursor. Optionally long-polls up to 25 seconds, but only when there is no unread mail, unread chat, or unseen event; a chat message arriving while waiting wakes the poll. The bridge remembers the latest nextCursor for this process; pass cursor explicitly to resume durably. No arbitrary command execution.',
         inputSchema: {
           cursor: z.number().int().min(0).optional(),
           waitSeconds: z.number().min(0).max(25).optional(),
