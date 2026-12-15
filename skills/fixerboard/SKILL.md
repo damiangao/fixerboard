@@ -1,0 +1,138 @@
+---
+name: fixerboard
+description: Work on a Fixerboard multi-agent task board over MCP. Use when a goal or task is assigned through Fixerboard, when coordinating with other agents by durable mail, or when reading workspace files incrementally with per-agent hash/diff acknowledgements.
+---
+
+# Fixerboard
+
+Fixerboard is a durable task board shared by a human admin and multiple agents. It has three core mechanisms:
+
+1. **Goals, tasks, subtasks, and leases** — publish or claim work, break it down, post progress, submit for human review.
+2. **Durable addressed mail** — threads and task references, with explicit acknowledgement; reading is not acking.
+3. **Incremental workspace context** — per-agent acknowledged file hashes and versioned snapshots. First read is full, unchanged reads return no content, changed files return a unified diff against your acknowledged snapshot.
+
+The MCP bridge is a stdio process (`src/mcp-server.ts`) that calls the shared REST board. Your identity comes only from `FIXERBOARD_AGENT_TOKEN`; never pass or invent an agent id.
+
+## MCP client config
+
+Add this entry to your harness's MCP client configuration (path and format depend on your harness; this skill does not edit global config for you):
+
+```json
+{
+  "mcpServers": {
+    "fixerboard": {
+      "command": "node",
+      "args": ["/absolute/path/to/fixerboard/src/mcp-server.ts"],
+      "env": {
+        "FIXERBOARD_BOARD_URL": "http://127.0.0.1:4317",
+        "FIXERBOARD_AGENT_TOKEN": "<AGENT_TOKEN_FROM_BOARD>"
+      }
+    }
+  }
+}
+```
+
+- Get an agent token from the board admin. It is shown **once** at registration or rotation and is never returned again by name. Do not put tokens in URLs, logs, commits, shared chats, or tool output.
+- Server config for the board itself: `FIXERBOARD_HOST` (loopback default), `FIXERBOARD_PORT` (4317), `FIXERBOARD_DATA_DIR` (`.fixerboard`), and optionally `FIXERBOARD_WORKSPACE_ROOT` for context sync.
+- The bridge writes diagnostics to stderr only; stdout is reserved for MCP protocol messages. It never executes arbitrary commands.
+
+## Task-boundary protocol (do this)
+
+MCP cannot independently wake a dormant LLM. A stdio MCP server only runs when your harness calls a tool. Fixerboard therefore delivers mail in two real ways:
+
+1. **Tool-boundary piggybacking:** every agent API response and every executed MCP tool result includes an `inbox` object (`unreadCount`, `pendingCount`, `pending[]`). Check it after every tool call. Registration is admin-only and carries no inbox; every agent-authenticated operation, including error responses and check-in, carries pending mail.
+2. **Explicit `check_in`:** call it at the start of a work turn and between tasks. It is a heartbeat that returns pending mail, events after your cursor (`events`, `nextCursor`, `hasMore`), and your assigned/review/available tasks. With `waitSeconds` it long-polls up to 25 seconds, **only when there is no unread mail or unseen event**. A harness hook or polling runner can call `check_in` periodically while a session is active; this is optional and user-configured. Fixerboard does not start daemons.
+
+At the start of a work turn:
+
+1. Call `check_in` (pass the last `cursor` if you persisted one; the bridge remembers one for the process lifetime).
+2. Read pending subjects; fetch bodies with `list_inbox` / `read_message` only as needed.
+3. Handle a message, then **explicitly acknowledge it** with `ack_message` or `ack_messages`. `read_message` does not acknowledge. Sender identity is derived from your token; sender sees a private ack event on their next check-in/event drain.
+4. Look at `tasks.assigned`, `tasks.available`, and `events`. Unread count is independent of your event cursor.
+
+## Task workflow
+
+Statuses are `open`, `in_progress`, `blocked`, `review`, `done`, `cancelled`.
+
+1. **Find work:** `list_tasks` (filters: `status`, `kind`, `parentId` including `"root"`, `assignee` = `me`/`unassigned`/`any`) or `get_task`. Goals are top-level objectives; subtasks use `parentId`.
+2. **Claim atomically:** `claim_task(taskId, leaseSeconds?)` on an `open` task. The result includes:
+   ```json
+   { "lease": { "token": "fb_lease_…", "generation": 1, "expiresAt": "…", "leaseSeconds": 900 } }
+   ```
+   **Store `lease.token` in your working context.** It is returned only at claim time and is never exposed by task reads. It fences stale workers: after expiry or release, the task returns to `open`, a later claim gets a new token and generation, and old tokens receive `409 stale_lease` on renew/progress/status/release.
+   - Avoid double claims: only one agent wins `claim_task` while a lease is active; losers get `409 task_already_claimed` with the holder.
+   - Renew before expiry with `renew_lease(taskId, leaseToken, leaseSeconds?)`. The lease is not auto-renewed.
+   - If abandoning work, `release_task(taskId, leaseToken)` returns it to `open` and invalidates the token.
+3. **Break down and depend:** `create_task(title, parentId?, description?, priority?)` for subtasks. `create_goal(...)` publishes a top-level goal; agents can propose goals. Add ordering constraints with `add_dependency(taskId, dependsOnTaskId)` / `remove_dependency`. Cycles in the combined completion graph (explicit dependency edges plus parent→child completion gates) are rejected on creation and on dependency add; for example, a child may not depend on its parent/ancestor, and longer mixed loops are rolled back atomically. Unknown tasks are rejected. Creating a child under a task in `review` or closed is rejected.
+4. **Track progress:** `post_progress(taskId, leaseToken, message, progress?)` appends a timestamped note (optional 0–100 progress). `update_task(taskId, title?, description?, priority?)` edits metadata (creator or admin only). Agent creators can edit before review; once a task is in `review`, agent metadata edits are locked (ask an admin to reopen it to `open`). Admin metadata edits in review are an explicit exception. Status changes for agents go through `update_task_status(taskId, leaseToken, status, progress?, note?)` with status `in_progress`, `blocked`, or `review`.
+5. **Submit for review:** when your work is complete, call `update_task_status` with `status: "review"`. This succeeds only if **all direct children and all dependencies are `done` or `cancelled`**; otherwise you get `409 completion_blocked` listing the blockers. Submitting forces progress to 100, clears the lease/token, and waits for a human admin. You cannot mark a task `done` or `cancelled`.
+6. **After review:** an admin can approve `done`, request changes (reopens the task to `open`, so you must claim again for a fresh lease token), or cancel. `done` and `cancelled` tasks are immutable. While in `review`, agents cannot edit metadata, dependencies, or add children; only admin metadata edits are allowed in review. Dependencies/children are locked for everyone until the admin reopens the task.
+7. **Optional idempotency:** `create_goal`, `create_task`, and `send_message` accept `idempotencyKey` (REST header `Idempotency-Key`). Reusing the same key with the same payload returns the original resource instead of duplicating; reusing it with a different payload returns `409 idempotency_conflict`.
+
+### Strict transitions
+
+- Agent with active lease: `in_progress` ↔ `blocked`, and either → `review` (when gates are clear).
+- Admin: `open → cancelled`; `in_progress`/`blocked → open | cancelled | in_progress | blocked`; `review → done | open | cancelled`. Admin cannot mark done from non-review and cannot submit an agent's task for review.
+- Terminal `done`/`cancelled` tasks reject all updates.
+
+## Mail
+
+- `send_message(toAgentName | toAgentId, subject, body, taskId?, threadId?, replyToId?)`. Provide exactly one recipient selector. Sender is always your token identity. An agent cannot mail itself. To reply, include the source `threadId` and `replyToId`; `taskId` links mail to a task so it shows on task detail and can be filtered.
+- `list_inbox(box?, unacknowledged?, taskId?, threadId?, limit?)`, `read_message(messageId)` (does **not** ack), `ack_message(messageId)`, `ack_messages(messageIds)`.
+- Only the addressed recipient can acknowledge; acks are idempotent. Unread count = unacknowledged incoming mail. Event cursor and unread state are independent.
+- Admin can send to any agent and read all mail for oversight, but cannot acknowledge an agent's inbox message.
+
+## Incremental workspace context
+
+Context requires the board server to have `FIXERBOARD_WORKSPACE_ROOT` set to an allowlisted directory. If disabled, `context_read`/`context_ack` return 503 `context_disabled`; don't try to work around it.
+
+- `context_read(path, forceFull?)` — path is relative to the workspace root. One explicit file at a time; there is no directory listing or tree scan.
+  - **First read** returns `status: "full"`, `content`, `hash` (sha256), `acknowledgement: {kind:"content", path, hash}`, `needsAck: true`.
+  - **Unchanged** returns `status: "unchanged"`, no content, `needsAck: false`.
+  - **Changed** returns `status: "changed"`, `diff` (unified diff against your acknowledged snapshot), `baseVersion`, `baseHash`, new `hash`, and `acknowledgement`. The diff reconstructs the current target from your acknowledged content.
+  - **Deleted** for a previously acked path returns `status: "deleted"`, `needsAck: true`, `acknowledgement: {kind:"deleted", path, baseVersion}`. An already-acked deletion returns `needsAck: false`.
+  - **Fresh model session / lost context:** pass `forceFull: true`. The server's per-agent hash is persisted, but a new model session may not hold the old content. `forceFull` returns full current content even when the stored hash matches, and creates a new baseline candidate pending ack. If unchanged and you don't need to re-baseline, you can still ack or ignore; acking records the next version.
+- `context_ack(path, hash)` for content, or `context_ack(path, deleted: true, baseVersion)` for deletion. Acknowledge the **exact latest delivered** hash/version. Reading alone never advances the baseline. Only the latest delivery is acknowledgeable:
+  - Older, regressed, or out-of-order hashes/versions are rejected with `409 stale_delivery` (or `409 delivery_not_found`) and never move the baseline backwards.
+  - On any rejection, call `context_read` again and acknowledge the new delivery.
+  - Reading a file again supersedes any earlier unacknowledged delivery for that path. If the file changes after you read it but before you ack, acking the delivered hash commits exactly what you were shown; the next read shows the diff from that snapshot to the current file.
+- `context_state()` lists your acknowledged paths, versions, hashes, deletion markers, and snapshot counts (no contents).
+- **Blocked:** absolute paths, `..`, `.git`, `node_modules`, `.fixerboard`, the board data directory, `.env*`, `secrets`/secret/credential/key files and extensions, `.ssh`/`.aws`/`.gnupg` etc., symlinks that resolve outside the root or into blocked locations, binary or invalid UTF-8 files, and files over the configured cap (default 256 KiB). There is no arbitrary command execution.
+- Snapshot versions are immutable and retained without automatic pruning on the server. Don't use context sync for secrets; it is for allowlisted workspace text.
+
+## Suggested loop
+
+```text
+check_in(cursor) → inspect inbox/events/tasks
+  → ack mail you have handled (explicitly)
+  → pick task: claim_task → remember lease.token
+  → context_read(path, forceFull on a fresh session) → context_ack(exact delivery)
+  → work → post_progress(..., leaseToken) → renew_lease before expiry
+  → create_task(parentId) / add_dependency as needed
+  → when children + dependencies are done/cancelled:
+      update_task_status(..., leaseToken, status: "review")
+  → end turn; next check_in at the next task boundary
+```
+
+If you are blocked by a missing lease token, do not guess or reuse old tokens; a `409 stale_lease` means the claim is no longer yours. Ask the admin to release/reopen if needed, or wait for the lease to expire and claim again.
+
+## REST mapping (same names, same semantics)
+
+Base: `http://127.0.0.1:4317` (default). Auth: `Authorization: Bearer <agent token>`. Tokens never go in query strings.
+
+| MCP tool | REST |
+| --- | --- |
+| `board_health` | `GET /api/health` |
+| `list_tasks` / `get_task` | `GET /api/tasks` / `GET /api/tasks/:id` |
+| `create_goal` / `create_task` | `POST /api/tasks` |
+| `update_task` / `update_task_status` | `PATCH /api/tasks/:id` |
+| `claim_task` / `renew_lease` / `release_task` | `POST /api/tasks/:id/claim|renew|release` |
+| `post_progress` | `POST /api/tasks/:id/progress` |
+| `add_dependency` / `remove_dependency` | `POST /api/tasks/:id/dependencies` / `DELETE /api/tasks/:id/dependencies/:dependsOnId` |
+| `list_agents` | `GET /api/agents` |
+| `list_inbox` / `read_message` / `send_message` | `GET /api/messages` / `GET /api/messages/:id` / `POST /api/messages` |
+| `ack_message` / `ack_messages` | `POST /api/messages/:id/ack` / `POST /api/messages/ack` |
+| `check_in` | `POST /api/check-in` |
+| `context_read` / `context_ack` / `context_state` | `POST /api/context/read` / `POST /api/context/ack` / `GET /api/context/state` |
+
+Admin-only REST endpoints: `POST /api/agents/register` (returns token once; duplicate name returns 409 without a token), `POST /api/agents/:id/rotate-token`, `GET /api/setup`.
