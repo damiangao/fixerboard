@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { WORKSPACE_HEADER_NAME, WORKSPACE_ID_PATTERN } from './store.ts';
 import { isRecord } from './util.ts';
 
 const DEFAULT_BOARD_URL = 'http://127.0.0.1:4317';
@@ -20,6 +21,8 @@ function readVersion(): string {
 interface BridgeConfig {
   token: string;
   baseUrl: string;
+  /** Target board workspace id; absent means the default (legacy) workspace. */
+  workspace?: string;
 }
 
 function loadBridgeConfig(env: NodeJS.ProcessEnv): BridgeConfig {
@@ -44,7 +47,15 @@ function loadBridgeConfig(env: NodeJS.ProcessEnv): BridgeConfig {
     throw new Error('FIXERBOARD_BOARD_URL must not contain query parameters or fragments');
   }
   const basePath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
-  return { token, baseUrl: `${parsed.origin}${basePath}` };
+  const rawWorkspace = env.FIXERBOARD_WORKSPACE?.trim();
+  let workspace: string | undefined;
+  if (rawWorkspace) {
+    if (rawWorkspace.length > 64 || !WORKSPACE_ID_PATTERN.test(rawWorkspace)) {
+      throw new Error('FIXERBOARD_WORKSPACE must be 1-64 characters of [A-Za-z0-9_-]');
+    }
+    workspace = rawWorkspace;
+  }
+  return { token, baseUrl: `${parsed.origin}${basePath}`, ...(workspace ? { workspace } : {}) };
 }
 
 interface RawApiResult {
@@ -80,6 +91,10 @@ function createBridge(config: BridgeConfig): {
       Authorization: `Bearer ${config.token}`,
       Accept: 'application/json',
     };
+    // Workspace targeting: when FIXERBOARD_WORKSPACE is set, every board
+    // call carries the explicit workspace header and therefore operates on
+    // that workspace's isolated database. Unset = default (legacy) only.
+    if (config.workspace) headers[WORKSPACE_HEADER_NAME] = config.workspace;
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
     if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
     const controller = new AbortController();
@@ -219,11 +234,36 @@ function createBridge(config: BridgeConfig): {
       'board_health',
       {
         title: 'Board health',
-        description: 'Check that Fixerboard is reachable and report your authenticated agent identity plus pending inbox.',
+        description: 'Check that Fixerboard is reachable and report your authenticated agent identity plus pending inbox. Reports the target workspace (FIXERBOARD_WORKSPACE env, default = the legacy default workspace).',
       },
       withGuard(async () => {
         const outcome = await callBoard('GET', '/api/health');
         return toolResult(outcome);
+      }),
+    );
+
+    server.registerTool(
+      'list_workspaces',
+      {
+        title: 'List workspaces',
+        description: 'List board workspaces (id, name, createdAt, isDefault) from the global catalog. Each workspace is an isolated board with its own tasks, agents, mail, chat, and events; this bridge targets one workspace per FIXERBOARD_WORKSPACE env (absent = default).',
+      },
+      withGuard(async () => toolResult(await callBoard('GET', '/api/workspaces'))),
+    );
+
+    server.registerTool(
+      'create_workspace',
+      {
+        title: 'Create workspace',
+        description: 'Create a new isolated board workspace with its own empty database (default-workspace admin only). Supply a name; optionally supply an explicit id (1-64 chars of [A-Za-z0-9_-]) or the server generates one. The new workspace starts with no tasks, agents, or human accounts; register agents and sign in separately in that workspace. The deployment admin bearer token also authenticates as admin there; agent tokens do not carry over.',
+        inputSchema: {
+          name: z.string().min(1).max(80),
+          id: z.string().min(1).max(64).regex(WORKSPACE_ID_PATTERN).optional().describe('Explicit workspace id; omit to generate one. "default" is reserved.'),
+        },
+      },
+      withGuard(async (args) => {
+        const body = definedObject({ id: args.id, name: args.name });
+        return toolResult(await callBoard('POST', '/api/workspaces', { body }));
       }),
     );
 

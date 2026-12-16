@@ -18,6 +18,8 @@ import {
 
 const EXPECTED_TOOLS = [
   'board_health',
+  'list_workspaces',
+  'create_workspace',
   'list_tasks',
   'get_task',
   'create_goal',

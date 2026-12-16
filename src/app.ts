@@ -24,9 +24,20 @@ import {
   localWebBootstrapAllowed,
 } from './config.ts';
 import { ContextService } from './context.ts';
-import { HttpError, isHttpError, unauthorized, validationError } from './errors.ts';
+import { HttpError, conflict, forbidden, isHttpError, unauthorized, validationError } from './errors.ts';
 import { OffclockService } from './offclock.ts';
-import { BoardStore } from './store.ts';
+import { BoardStore, DEFAULT_WORKSPACE_ID, WORKSPACE_HEADER_NAME } from './store.ts';
+import type { WorkspaceMeta } from './store.ts';
+import {
+  assertWorkspaceDbFileAbsent,
+  createWorkspaceRuntime,
+  defaultWorkspaceMeta,
+  generateWorkspaceId,
+  isValidWorkspaceId,
+  removeWorkspaceDbFiles,
+  snapshotWorkspaceDbFiles,
+} from './workspaces.ts';
+import type { WorkspaceDbFileIdentity, WorkspaceRuntime, WorkspaceRuntimeParams } from './workspaces.ts';
 import { isRecord, iso } from './util.ts';
 import { WeixinBridgeService } from './weixin.ts';
 import type { WeixinBridgeOptions } from './weixin.ts';
@@ -85,6 +96,13 @@ export class FixerboardApp {
   readonly weixin: WeixinBridgeService;
   readonly adminTokenInfo: AdminTokenInfo;
   readonly server: Server;
+  /** The default (V1) workspace runtime; the fields above alias it. */
+  readonly defaultRuntime: WorkspaceRuntime;
+  /** Lazily opened non-default workspace runtimes, keyed by workspace id. */
+  readonly workspaceRuntimes: Map<string, WorkspaceRuntime>;
+  private readonly runtimeParams: WorkspaceRuntimeParams;
+  private readonly nowFn: () => number;
+  private listening = false;
   private readonly logError: (error: unknown) => void;
   private baseUrl = '';
   private port = 0;
@@ -97,28 +115,37 @@ export class FixerboardApp {
   constructor(options: FixerboardAppOptions) {
     this.config = options.config;
     this.logError = options.logError ?? ((error) => console.error('[fixerboard] Unexpected error:', error));
-    this.store = new BoardStore(this.config.dataDir);
-    const now = options.now ?? (() => Date.now());
+    this.nowFn = options.now ?? (() => Date.now());
+    this.runtimeParams = {
+      dataDir: this.config.dataDir,
+      version: this.config.version,
+      workspaceRoot: this.config.workspaceRoot,
+      contextMaxBytes: this.config.contextMaxBytes,
+      defaultLeaseSeconds: this.config.defaultLeaseSeconds,
+      now: this.nowFn,
+      ...(options.weixin ? { weixin: options.weixin } : {}),
+    };
+    this.workspaceRuntimes = new Map();
+    const defaultMeta: WorkspaceMeta = {
+      ...defaultWorkspaceMeta(),
+      createdAt: iso(this.nowFn()),
+    };
+    this.defaultRuntime = createWorkspaceRuntime(defaultMeta, this.runtimeParams, null);
+    this.workspaceRuntimes.set(DEFAULT_WORKSPACE_ID, this.defaultRuntime);
+    this.store = this.defaultRuntime.store;
+    // The catalog row is INSERT OR IGNORE, so on reopen its name/createdAt
+    // are the durable values; report those rather than this startup's
+    // placeholder timestamp.
+    const storedDefault = this.store.listWorkspaces().find((item) => item.id === DEFAULT_WORKSPACE_ID);
+    if (storedDefault) this.defaultRuntime.meta = storedDefault;
+    this.board = this.defaultRuntime.board;
+    this.chat = this.defaultRuntime.chat;
+    this.offclock = this.defaultRuntime.offclock;
+    this.context = this.defaultRuntime.context;
+    this.accounts = this.defaultRuntime.accounts;
+    this.weixin = this.defaultRuntime.weixin;
     try {
       this.adminTokenInfo = ensureAdminToken(this.store, this.config.dataDir, this.config.adminTokenEnv);
-      this.accounts = new AccountService(this.store, { now });
-      this.board = new BoardService(this.store, {
-        now,
-        defaultLeaseSeconds: this.config.defaultLeaseSeconds,
-      });
-      this.chat = new ChatService(this.store, { now });
-      this.board.setChatSummaryProvider((agentId, nowMs) => this.chat.getChatSummary(agentId, nowMs));
-      this.offclock = new OffclockService(this.store, this.board, { now });
-      this.context = new ContextService(this.store, {
-        workspaceRoot: this.config.workspaceRoot,
-        dataDir: this.config.dataDir,
-        maxBytes: this.config.contextMaxBytes,
-        now,
-      });
-      this.weixin = new WeixinBridgeService(this.store, this.chat, this.config.version, {
-        now,
-        ...(options.weixin ?? {}),
-      });
     } catch (error) {
       this.store.close();
       throw error;
@@ -129,6 +156,212 @@ export class FixerboardApp {
     this.server.on('clientError', (_error, socket) => {
       if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
     });
+  }
+
+  // -----------------------------------------------------------------------
+  // Multi-workspace (V2 Step A) routing
+  // -----------------------------------------------------------------------
+
+  /** Global workspace catalog, read from the default workspace's database. */
+  listWorkspaces(): WorkspaceMeta[] {
+    return this.store.listWorkspaces();
+  }
+
+  /**
+   * Return the dedicated runtime for one workspace, opening it lazily on
+   * first use. Unknown ids are 404; the catalog in the default database is
+   * the source of truth, so a stray database file with no catalog row is
+   * never opened.
+   */
+  workspaceRuntime(workspaceId: string): WorkspaceRuntime {
+    const cached = this.workspaceRuntimes.get(workspaceId);
+    if (cached) return cached;
+    const meta = this.store.listWorkspaces().find((item) => item.id === workspaceId);
+    if (!meta) throw new HttpError(404, 'workspace_not_found', `Workspace not found: ${workspaceId}`);
+    const runtime = createWorkspaceRuntime(meta, this.runtimeParams, this.store);
+    this.workspaceRuntimes.set(workspaceId, runtime);
+    if (this.listening) runtime.weixin.resume();
+    return runtime;
+  }
+
+  /**
+   * Create a new isolated workspace: a fresh dedicated database plus a
+   * catalog row in the default database. Creation is a default-workspace
+   * admin operation; the new workspace starts empty (its own users, agents,
+   * tasks, mail, chat, events, context baselines, and WeChat bridge state).
+   */
+  createWorkspace(actor: Actor, rawInput: unknown): WorkspaceMeta {
+    if (actor.kind !== 'admin') throw forbidden('Workspace creation requires the board admin');
+    if (!isRecord(rawInput)) throw validationError('Request body must be a JSON object');
+    const unknown = Object.keys(rawInput).filter((key) => rawInput[key] !== undefined && !['id', 'name'].includes(key));
+    if (unknown.length > 0) throw validationError(`Unknown field(s): ${unknown.join(', ')}`);
+    if (typeof rawInput.name !== 'string') throw validationError('name must be a string');
+    const name = rawInput.name.trim();
+    if (name.length === 0 || name.length > 80) throw validationError('name must be 1-80 characters');
+    let workspaceId: string;
+    if (rawInput.id !== undefined && rawInput.id !== null && rawInput.id !== '') {
+      if (typeof rawInput.id !== 'string') throw validationError('id must be a string');
+      workspaceId = rawInput.id.trim();
+      if (!isValidWorkspaceId(workspaceId)) {
+        throw validationError('id must be 1-64 characters of [A-Za-z0-9_-]');
+      }
+      if (workspaceId.toLowerCase() === DEFAULT_WORKSPACE_ID) {
+        throw validationError('The default workspace id is reserved (case-insensitive)');
+      }
+    } else {
+      workspaceId = generateWorkspaceId();
+    }
+    const meta: WorkspaceMeta = {
+      id: workspaceId,
+      name,
+      createdAt: iso(this.nowFn()),
+      isDefault: false,
+    };
+    // Serialize case-insensitive catalog dedupe, disk conflict checks, the
+    // new workspace database initialization, and catalog registration in one
+    // BEGIN IMMEDIATE transaction on the default database. Other app
+    // instances wait on this lock and then see the committed catalog row, so
+    // they can never observe a half-registered or half-initialized workspace.
+    // createWorkspaceRuntime only reads the admin hash setting from the
+    // default store (no default-store transaction helper is re-entered); its
+    // BoardStore instance targets the new workspace database file.
+    let pendingRuntime: WorkspaceRuntime | null = null;
+    let pendingFiles: Map<string, WorkspaceDbFileIdentity> = new Map();
+    try {
+      const runtime = this.store.transaction(() => {
+        const catalog = this.store.listWorkspaces();
+        const loweredId = workspaceId.toLowerCase();
+        if (catalog.some((item) => item.id.toLowerCase() === loweredId)) {
+          throw conflict('workspace_exists', `Workspace already exists (ids are case-insensitive): ${workspaceId}`);
+        }
+        // Never adopt an orphan/conflicting database file: creating a workspace
+        // must fail before opening the file so existing data is neither mixed in
+        // nor renamed/deleted.
+        assertWorkspaceDbFileAbsent(this.runtimeParams.dataDir, workspaceId);
+        let created: WorkspaceRuntime;
+        try {
+          created = createWorkspaceRuntime(meta, this.runtimeParams, this.store);
+        } catch (error) {
+          // BoardStore closes its own connection on constructor failure and
+          // createWorkspaceRuntime closes it on later initialization errors;
+          // snapshot any database/sidecar files created before failing and
+          // clean them while the creation lock is still held. A path conflict
+          // detected before opening means the existing file belongs to someone
+          // else and must never be cleaned.
+          if (!(isHttpError(error) && error.code === 'workspace_db_conflict')) {
+            this.cleanupFailedWorkspaceCreation(
+              workspaceId,
+              null,
+              snapshotWorkspaceDbFiles(this.runtimeParams.dataDir, workspaceId),
+            );
+          }
+          throw error;
+        }
+        pendingRuntime = created;
+        pendingFiles = snapshotWorkspaceDbFiles(this.runtimeParams.dataDir, workspaceId);
+        // Let registration errors propagate to the outer catch: the transaction
+        // wrapper must ROLLBACK first, because a trigger (e.g. AFTER INSERT
+        // RAISE(FAIL)) can leave an uncommitted catalog row visible inside the
+        // original transaction. Cleanup then reuses the COMMIT-failure path.
+        this.store.addWorkspace(meta);
+        return created;
+      });
+      // The catalog row committed; ownership of the runtime/files moves to the cache.
+      pendingRuntime = null;
+      pendingFiles = new Map();
+      this.workspaceRuntimes.set(workspaceId, runtime);
+      if (this.listening) runtime.weixin.resume();
+      return meta;
+    } catch (error) {
+      // Initialization cleanup already ran under the original lock. For a
+      // registration or final COMMIT failure the wrapper has rolled back and
+      // released the lock; cleanup reacquires BEGIN IMMEDIATE, rechecks the
+      // catalog after rollback, and unlinks only identity-verified files.
+      if (pendingRuntime || pendingFiles.size > 0) {
+        this.cleanupFailedWorkspaceCreation(workspaceId, pendingRuntime, pendingFiles);
+        pendingRuntime = null;
+        pendingFiles = new Map();
+      }
+      if (error instanceof Error && /UNIQUE constraint/.test(error.message)) {
+        throw conflict('workspace_exists', `Workspace already exists: ${workspaceId}`);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Close a failed creation runtime and remove only the uncommitted database
+   * files this operation exclusively created. The catalog check and unlink
+   * happen inside a default-store BEGIN IMMEDIATE transaction (re-entrant
+   * during initialization cleanup while the creation transaction holds the
+   * lock, or a fresh lock after registration/COMMIT rollback), and unlink
+   * additionally requires the captured inode identity to still match.
+   */
+  private cleanupFailedWorkspaceCreation(
+    workspaceId: string,
+    runtime: WorkspaceRuntime | null,
+    files: Map<string, WorkspaceDbFileIdentity>,
+  ): void {
+    if (runtime) {
+      runtime.weixin.close().catch(() => undefined);
+      try {
+        runtime.store.close();
+      } catch {
+        // Keep the original creation failure.
+      }
+    }
+    if (files.size === 0) return;
+    try {
+      this.store.transaction(() => {
+        const loweredId = workspaceId.toLowerCase();
+        if (this.store.listWorkspaces().some((item) => item.id.toLowerCase() === loweredId)) return;
+        removeWorkspaceDbFiles(this.runtimeParams.dataDir, workspaceId, files);
+      });
+    } catch {
+      // Cleanup is best effort; preserve the original creation failure so the
+      // caller can retry the same id after the cause is fixed.
+    }
+  }
+
+  /**
+   * Authenticate for a workspace-catalog read: the request's target
+   * workspace first, then the default (catalog-owning) workspace. This lets
+   * a signed-in user of any one workspace list the catalog to switch.
+   */
+  private authenticateForWorkspaceCatalog(
+    runtime: WorkspaceRuntime,
+    req: IncomingMessage,
+  ): { actor: Actor; session: PublicSession | null; viaCookie: boolean } {
+    try {
+      return this.authenticateRequest(runtime, req, { required: true }) as {
+        actor: Actor;
+        session: PublicSession | null;
+        viaCookie: boolean;
+      };
+    } catch (error) {
+      if (runtime !== this.defaultRuntime) {
+        return this.authenticateRequest(this.defaultRuntime, req, { required: true }) as {
+          actor: Actor;
+          session: PublicSession | null;
+          viaCookie: boolean;
+        };
+      }
+      throw error;
+    }
+  }
+
+  private workspaceIdFromRequest(req: IncomingMessage): string {
+    const raw = this.headerValue(req, WORKSPACE_HEADER_NAME);
+    if (raw === undefined) return DEFAULT_WORKSPACE_ID;
+    const workspaceId = raw.trim();
+    if (!isValidWorkspaceId(workspaceId)) {
+      throw validationError('Workspace header must be 1-64 characters of [A-Za-z0-9_-]');
+    }
+    return workspaceId;
+  }
+
+  private runtimeForRequest(req: IncomingMessage): WorkspaceRuntime {
+    return this.workspaceRuntime(this.workspaceIdFromRequest(req));
   }
 
   async listen(): Promise<ListenResult> {
@@ -154,16 +387,32 @@ export class FixerboardApp {
       ? `[${this.config.host}]`
       : this.config.host;
     this.baseUrl = `http://${hostPart}:${this.port}`;
+    // Open every catalog workspace before the server starts serving (listening
+    // remains false so workspaceRuntime does not resume early), so persisted
+    // WeChat bridges in non-default workspaces reconnect without waiting for
+    // a first request to that space. A broken conflict is logged and skipped
+    // here; direct requests to it still fail with workspace_db_conflict.
+    for (const meta of this.store.listWorkspaces()) {
+      if (this.workspaceRuntimes.has(meta.id)) continue;
+      try {
+        this.workspaceRuntime(meta.id);
+      } catch (error) {
+        this.logError(error);
+      }
+    }
+    this.listening = true;
     this.reaperTimer = setInterval(() => {
       if (this.closing) return;
-      try {
-        this.board.reapExpiredLeases();
-      } catch (error) {
-        if (!this.store.isClosed()) this.logError(error);
+      for (const runtime of this.workspaceRuntimes.values()) {
+        try {
+          runtime.board.reapExpiredLeases();
+        } catch (error) {
+          if (!runtime.store.isClosed()) this.logError(error);
+        }
       }
     }, REAPER_INTERVAL_MS);
     this.reaperTimer.unref();
-    this.weixin.resume();
+    for (const runtime of this.workspaceRuntimes.values()) runtime.weixin.resume();
     return { url: this.baseUrl, port: this.port };
   }
 
@@ -171,11 +420,12 @@ export class FixerboardApp {
     if (this.closePromise) return this.closePromise;
     this.closePromise = (async () => {
       this.closing = true;
+      this.listening = false;
       if (this.reaperTimer) {
         clearInterval(this.reaperTimer);
         this.reaperTimer = null;
       }
-      await this.weixin.close();
+      await Promise.all([...this.workspaceRuntimes.values()].map((runtime) => runtime.weixin.close()));
       if (this.server.listening) {
         await new Promise<void>((resolve) => {
           this.server.close(() => resolve());
@@ -187,7 +437,14 @@ export class FixerboardApp {
           this.drainWaiters.push(resolve);
         });
       }
-      this.store.close();
+      for (const runtime of [...this.workspaceRuntimes.values()].reverse()) {
+        try {
+          runtime.store.close();
+        } catch {
+          // Already closed; shutdown continues.
+        }
+      }
+      this.workspaceRuntimes.clear();
     })();
     return this.closePromise;
   }
@@ -202,11 +459,23 @@ export class FixerboardApp {
     const setSession = (value: PublicSession | null) => {
       session = value;
     };
+    // Resolve the target workspace before routing. No header means the
+    // default (V1) workspace, exactly as legacy clients expect; an explicit
+    // x-fixerboard-workspace header selects that workspace's dedicated
+    // store set. Unknown ids fail here with 404 workspace_not_found.
+    let runtime: WorkspaceRuntime | null = null;
     try {
       this.applySecurityHeaders(res);
-      await this.route(req, res, setActor, setSession);
+      let pathname = '';
+      try {
+        pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+      } catch {
+        pathname = '';
+      }
+      runtime = pathname.startsWith('/api/') ? this.runtimeForRequest(req) : this.defaultRuntime;
+      await this.route(req, res, setActor, setSession, runtime);
     } catch (error) {
-      this.sendError(res, error, actor);
+      this.sendError(res, error, actor, runtime ?? this.defaultRuntime);
     } finally {
       this.activeHandlers -= 1;
       if (this.activeHandlers === 0) {
@@ -231,6 +500,7 @@ export class FixerboardApp {
   }
 
   private authenticateRequest(
+    runtime: WorkspaceRuntime,
     req: IncomingMessage,
     options: { required: boolean },
   ): { actor: Actor; session: PublicSession | null; viaCookie: boolean } | null {
@@ -238,7 +508,7 @@ export class FixerboardApp {
     if (header) {
       const token = this.extractToken(req);
       if (!token) throw unauthorized('Malformed Authorization header');
-      const actor = this.board.authenticate(token);
+      const actor = runtime.board.authenticate(token);
       if (!actor) throw unauthorized();
       return { actor, session: null, viaCookie: false };
     }
@@ -247,7 +517,7 @@ export class FixerboardApp {
       if (options.required) throw unauthorized('Missing session cookie or bearer token');
       return null;
     }
-    const result = this.accounts.authenticateSession(cookieToken);
+    const result = runtime.accounts.authenticateSession(cookieToken);
     if (!result) throw unauthorized('Invalid or expired session');
     const rawHeader = req.headers[SESSION_HEADER_NAME];
     const headerSessionId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
@@ -334,13 +604,13 @@ export class FixerboardApp {
     });
   }
 
-  private unauthenticatedAuthState(req: IncomingMessage): {
+  private unauthenticatedAuthState(runtime: WorkspaceRuntime, req: IncomingMessage): {
     authenticated: false;
     hasAdmin: boolean;
     canBootstrapAdmin: boolean;
     registrationOpen: boolean;
   } {
-    const hasAdmin = this.accounts.hasAdminAccount();
+    const hasAdmin = runtime.accounts.hasAdminAccount();
     return {
       authenticated: false,
       hasAdmin,
@@ -349,19 +619,19 @@ export class FixerboardApp {
     };
   }
 
-  private capabilitiesFor(actor: Actor): { admin: boolean; agent: boolean; member: boolean; contextEnabled: boolean } {
+  private capabilitiesFor(runtime: WorkspaceRuntime, actor: Actor): { admin: boolean; agent: boolean; member: boolean; contextEnabled: boolean } {
     return {
       admin: actor.kind === 'admin',
       agent: actor.kind === 'agent',
       member: actor.kind === 'member',
-      contextEnabled: this.context.enabled,
+      contextEnabled: runtime.context.enabled,
     };
   }
 
-  private withInbox(actor: Actor | null, body: unknown): unknown {
+  private withInbox(runtime: WorkspaceRuntime, actor: Actor | null, body: unknown): unknown {
     if (actor?.kind === 'agent' && isRecord(body) && !('inbox' in body)) {
       try {
-        return { ...body, inbox: this.board.getInboxSummary(actor.id) };
+        return { ...body, inbox: runtime.board.getInboxSummary(actor.id) };
       } catch {
         return body;
       }
@@ -375,9 +645,10 @@ export class FixerboardApp {
     body: unknown,
     actor: Actor | null = null,
     headers: Record<string, string> = {},
+    runtime: WorkspaceRuntime = this.defaultRuntime,
   ): void {
     if (res.writableEnded || res.destroyed) return;
-    const payload = JSON.stringify(this.withInbox(actor, body));
+    const payload = JSON.stringify(this.withInbox(runtime, actor, body));
     res.statusCode = status;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
@@ -386,7 +657,7 @@ export class FixerboardApp {
     res.end(payload);
   }
 
-  private sendError(res: ServerResponse, error: unknown, actor: Actor | null): void {
+  private sendError(res: ServerResponse, error: unknown, actor: Actor | null, runtime: WorkspaceRuntime = this.defaultRuntime): void {
     if (res.writableEnded || res.destroyed) return;
     let status = 500;
     let code = 'internal_error';
@@ -402,7 +673,7 @@ export class FixerboardApp {
     }
     const errorBody: Record<string, unknown> = { code, message };
     if (details !== undefined) errorBody.details = details;
-    const payload = JSON.stringify(this.withInbox(actor, { error: errorBody }));
+    const payload = JSON.stringify(this.withInbox(runtime, actor, { error: errorBody }));
     res.statusCode = status;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
@@ -488,7 +759,19 @@ export class FixerboardApp {
     res: ServerResponse,
     setActor: (actor: Actor) => void,
     setSession: (session: PublicSession | null) => void,
+    runtime: WorkspaceRuntime,
   ): Promise<void> {
+    // Every domain call below goes through `rt`, this request's dedicated
+    // workspace runtime, so concurrent requests to different workspaces
+    // never share a store. `sendJson` binds the same runtime for inbox
+    // injection.
+    const rt = runtime;
+    const sendJson = (
+      status: number,
+      body: unknown,
+      actor: Actor | null = null,
+      headers: Record<string, string> = {},
+    ): void => this.sendJson(res, status, body, actor, headers, rt);
     const rawUrl = req.url ?? '/';
     let url: URL;
     try {
@@ -519,18 +802,17 @@ export class FixerboardApp {
       }
       this.assertSameOrigin(req);
       const body = await this.readJsonBody(req);
-      const result = await this.accounts.bootstrapAdmin(body, { rememberMe: true });
+      const result = await rt.accounts.bootstrapAdmin(body, { rememberMe: true });
       const cookie = serializeSessionCookie(result.token, {
         remember: result.rememberMe,
         expiresAt: result.expiresAt,
         secure: this.requestIsSecure(req),
       });
-      this.sendJson(
-        res,
+      sendJson(
         201,
         {
           actor: publicActor(result.actor),
-          capabilities: this.capabilitiesFor(result.actor),
+          capabilities: this.capabilitiesFor(rt, result.actor),
           session: result.session,
           member: result.member,
         },
@@ -544,8 +826,8 @@ export class FixerboardApp {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       this.assertSameOrigin(req);
       const body = await this.readJsonBody(req);
-      const result = await this.accounts.registerMember(body);
-      this.sendJson(res, 201, result);
+      const result = await rt.accounts.registerMember(body);
+      sendJson(201, result);
       return;
     }
 
@@ -553,19 +835,18 @@ export class FixerboardApp {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       this.assertSameOrigin(req);
       const body = await this.readJsonBody(req);
-      const result = await this.accounts.login(body);
+      const result = await rt.accounts.login(body);
       const secure = this.requestIsSecure(req);
       const cookie = serializeSessionCookie(result.token, {
         remember: result.rememberMe,
         expiresAt: result.expiresAt,
         secure,
       });
-      this.sendJson(
-        res,
+      sendJson(
         200,
         {
           actor: publicActor(result.actor),
-          capabilities: this.capabilitiesFor(result.actor),
+          capabilities: this.capabilitiesFor(rt, result.actor),
           session: result.session,
         },
         null,
@@ -580,18 +861,17 @@ export class FixerboardApp {
       const cookieToken = readCookie(req.headers.cookie, SESSION_COOKIE_NAME);
       let revoked = false;
       if (cookieToken) {
-        const current = this.accounts.authenticateSession(cookieToken);
+        const current = rt.accounts.authenticateSession(cookieToken);
         if (current) {
           const rawHeader = req.headers[SESSION_HEADER_NAME];
           const headerSessionId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
           if (headerSessionId !== undefined && headerSessionId !== '' && headerSessionId !== current.session.id) {
             throw new HttpError(401, 'session_changed', 'Session changed in another tab; reload to continue');
           }
-          revoked = this.accounts.logout(cookieToken);
+          revoked = rt.accounts.logout(cookieToken);
         }
       }
-      this.sendJson(
-        res,
+      sendJson(
         200,
         { ok: true, revoked },
         null,
@@ -604,18 +884,18 @@ export class FixerboardApp {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
       const hasAuth = Boolean(req.headers.authorization) || readCookie(req.headers.cookie, SESSION_COOKIE_NAME) !== null;
       if (!hasAuth) {
-        this.sendJson(res, 200, this.unauthenticatedAuthState(req));
+        sendJson(200, this.unauthenticatedAuthState(rt, req));
         return;
       }
-      const auth = this.authenticateRequest(req, { required: true }) as {
+      const auth = this.authenticateRequest(rt, req, { required: true }) as {
         actor: Actor;
         session: PublicSession | null;
         viaCookie: boolean;
       };
-      this.sendJson(res, 200, {
+      sendJson(200, {
         authenticated: true,
         actor: publicActor(auth.actor),
-        capabilities: this.capabilitiesFor(auth.actor),
+        capabilities: this.capabilitiesFor(rt, auth.actor),
         ...(auth.session ? { session: auth.session } : {}),
       });
       return;
@@ -625,26 +905,26 @@ export class FixerboardApp {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       this.assertSameOrigin(req);
       const body = await this.readJsonBody(req);
-      const result = await this.accounts.acceptInvite(body);
-      this.sendJson(res, 200, result);
+      const result = await rt.accounts.acceptInvite(body);
+      sendJson(200, result);
       return;
     }
 
     if (pathname === '/api/health') {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
-      const auth = this.authenticateRequest(req, { required: false });
+      const auth = this.authenticateRequest(rt, req, { required: false });
       const actor = auth?.actor ?? null;
       if (actor) setActor(actor);
       if (auth?.session) setSession(auth.session);
-      this.sendJson(
-        res,
+      sendJson(
         200,
         {
           ok: true,
           service: 'fixerboard',
           version: this.config.version,
-          time: iso(this.board.nowMs()),
-          contextEnabled: this.context.enabled,
+          time: iso(rt.board.nowMs()),
+          contextEnabled: rt.context.enabled,
+          workspace: rt.meta,
           ...(actor ? { actor: publicActor(actor) } : {}),
         },
         actor,
@@ -652,7 +932,52 @@ export class FixerboardApp {
       return;
     }
 
-    const auth = this.authenticateRequest(req, { required: true }) as {
+    // ---------------------------------------------------------------------
+    // Workspaces (V2 Step A): global catalog in the default database,
+    // one isolated dedicated store set per workspace. No header = default.
+    // ---------------------------------------------------------------------
+    if (pathname === '/api/workspaces') {
+      if (method === 'GET') {
+        const catalogAuth = this.authenticateForWorkspaceCatalog(rt, req);
+        setActor(catalogAuth.actor);
+        if (catalogAuth.session) setSession(catalogAuth.session);
+        const workspaces = this.listWorkspaces();
+        sendJson(200, { workspaces, count: workspaces.length }, catalogAuth.actor);
+        return;
+      }
+      if (method === 'POST') {
+        // Creation is a default-workspace admin operation (the catalog
+        // owner), regardless of any workspace header on the request.
+        const createAuth = this.authenticateRequest(this.defaultRuntime, req, { required: true }) as {
+          actor: Actor;
+          session: PublicSession | null;
+          viaCookie: boolean;
+        };
+        setActor(createAuth.actor);
+        if (createAuth.session) setSession(createAuth.session);
+        if (createAuth.viaCookie) this.assertSafeCookieRequest(req);
+        const body = await this.readJsonBody(req);
+        const workspace = this.createWorkspace(createAuth.actor, body);
+        sendJson(201, { workspace }, createAuth.actor);
+        return;
+      }
+      this.methodNotAllowed(res, ['GET', 'POST']);
+    }
+
+    const workspaceDetailMatch = /^\/api\/workspaces\/([^/]+)$/.exec(pathname);
+    if (workspaceDetailMatch) {
+      if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
+      const catalogAuth = this.authenticateForWorkspaceCatalog(rt, req);
+      setActor(catalogAuth.actor);
+      if (catalogAuth.session) setSession(catalogAuth.session);
+      const workspaceId = this.decodeSegment(workspaceDetailMatch[1] as string);
+      const workspace = this.listWorkspaces().find((item) => item.id === workspaceId);
+      if (!workspace) throw new HttpError(404, 'workspace_not_found', `Workspace not found: ${workspaceId}`);
+      sendJson(200, { workspace }, catalogAuth.actor);
+      return;
+    }
+
+    const auth = this.authenticateRequest(rt, req, { required: true }) as {
       actor: Actor;
       session: PublicSession | null;
       viaCookie: boolean;
@@ -665,12 +990,12 @@ export class FixerboardApp {
 
     if (pathname === '/api/me') {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
-      this.sendJson(
-        res,
+      sendJson(
         200,
         {
           actor: publicActor(actor),
-          capabilities: this.capabilitiesFor(actor),
+          capabilities: this.capabilitiesFor(rt, actor),
+          workspace: rt.meta,
           ...(auth.session ? { session: auth.session } : {}),
         },
         actor,
@@ -687,22 +1012,22 @@ export class FixerboardApp {
       const userId = this.decodeSegment(memberDecisionMatch[1] as string);
       const action = memberDecisionMatch[2] as string;
       const member = action === 'approve'
-        ? this.accounts.approveMember(actor, userId)
-        : this.accounts.rejectMember(actor, userId);
-      this.sendJson(res, 200, { member }, actor);
+        ? rt.accounts.approveMember(actor, userId)
+        : rt.accounts.rejectMember(actor, userId);
+      sendJson(200, { member }, actor);
       return;
     }
 
     if (pathname === '/api/members') {
       if (method === 'GET') {
-        const members = this.accounts.listMembers(actor);
-        this.sendJson(res, 200, { members, count: members.length }, actor);
+        const members = rt.accounts.listMembers(actor);
+        sendJson(200, { members, count: members.length }, actor);
         return;
       }
       if (method === 'POST') {
         const body = await this.readJsonBody(req);
-        const result = await this.accounts.createMember(actor, body);
-        this.sendJson(res, 201, result, actor);
+        const result = await rt.accounts.createMember(actor, body);
+        sendJson(201, result, actor);
         return;
       }
       this.methodNotAllowed(res, ['GET', 'POST']);
@@ -714,13 +1039,12 @@ export class FixerboardApp {
         throw new HttpError(403, 'forbidden', 'Setup information requires the board admin token');
       }
       const installerPath = path.join(this.config.repoRoot, 'scripts', 'install-skill.mjs');
-      this.sendJson(
-        res,
+      sendJson(
         200,
         {
           boardUrl: this.baseUrl,
           version: this.config.version,
-          contextEnabled: this.context.enabled,
+          contextEnabled: rt.context.enabled,
           workspaceRoot: this.config.workspaceRoot ?? null,
           mcpServerPath: this.config.mcpServerPath,
           skillDir: this.config.skillDir,
@@ -749,21 +1073,21 @@ export class FixerboardApp {
     if (pathname === '/api/agents/register') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       const body = await this.readJsonBody(req);
-      const result = this.board.registerAgent(actor, body);
-      this.sendJson(res, 201, result, actor);
+      const result = rt.board.registerAgent(actor, body);
+      sendJson(201, result, actor);
       return;
     }
     if (pathname === '/api/agents') {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
-      const agents = this.board.listAgents(actor);
-      this.sendJson(res, 200, { agents, count: agents.length }, actor);
+      const agents = rt.board.listAgents(actor);
+      sendJson(200, { agents, count: agents.length }, actor);
       return;
     }
     const rotateMatch = /^\/api\/agents\/([^/]+)\/rotate-token$/.exec(pathname);
     if (rotateMatch) {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
-      const result = this.board.rotateAgentToken(actor, this.decodeSegment(rotateMatch[1] as string));
-      this.sendJson(res, 200, result, actor);
+      const result = rt.board.rotateAgentToken(actor, this.decodeSegment(rotateMatch[1] as string));
+      sendJson(200, result, actor);
       return;
     }
 
@@ -772,7 +1096,7 @@ export class FixerboardApp {
     // ---------------------------------------------------------------------
     if (pathname === '/api/tasks') {
       if (method === 'GET') {
-        const tasks = this.board.listTasks(actor, {
+        const tasks = rt.board.listTasks(actor, {
           status: query.get('status') ?? undefined,
           kind: query.get('kind') ?? undefined,
           parentId: query.get('parentId') ?? undefined,
@@ -780,15 +1104,15 @@ export class FixerboardApp {
           limit: query.get('limit') ?? undefined,
           offset: query.get('offset') ?? undefined,
         });
-        this.sendJson(res, 200, { tasks, count: tasks.length }, actor);
+        sendJson(200, { tasks, count: tasks.length }, actor);
         return;
       }
       if (method === 'POST') {
         const body = await this.readJsonBody(req);
-        const result = this.board.createTask(actor, body, { idempotencyKey: this.idempotencyKeyFrom(req) });
+        const result = rt.board.createTask(actor, body, { idempotencyKey: this.idempotencyKeyFrom(req) });
         const headers: Record<string, string> = {};
         if (result.replayed) headers['Idempotency-Replayed'] = 'true';
-        this.sendJson(res, result.replayed ? 200 : 201, result, actor, headers);
+        sendJson(result.replayed ? 200 : 201, result, actor, headers);
         return;
       }
       this.methodNotAllowed(res, ['GET', 'POST']);
@@ -799,8 +1123,8 @@ export class FixerboardApp {
       if (method !== 'DELETE') this.methodNotAllowed(res, ['DELETE']);
       const taskId = this.decodeSegment(depsRemoveMatch[1] as string);
       const dependencyId = this.decodeSegment(depsRemoveMatch[2] as string);
-      const task = this.board.removeDependency(actor, taskId, dependencyId);
-      this.sendJson(res, 200, { task }, actor);
+      const task = rt.board.removeDependency(actor, taskId, dependencyId);
+      sendJson(200, { task }, actor);
       return;
     }
 
@@ -811,36 +1135,36 @@ export class FixerboardApp {
       if (action === 'claim') {
         if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
         const body = await this.readJsonBody(req);
-        const result = this.board.claimTask(actor, taskId, body);
-        this.sendJson(res, 200, result, actor);
+        const result = rt.board.claimTask(actor, taskId, body);
+        sendJson(200, result, actor);
         return;
       }
       if (action === 'renew') {
         if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
         const body = await this.readJsonBody(req);
-        const result = this.board.renewLease(actor, taskId, body);
-        this.sendJson(res, 200, result, actor);
+        const result = rt.board.renewLease(actor, taskId, body);
+        sendJson(200, result, actor);
         return;
       }
       if (action === 'release') {
         if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
         const body = await this.readJsonBody(req);
-        const task = this.board.releaseTask(actor, taskId, body);
-        this.sendJson(res, 200, { task }, actor);
+        const task = rt.board.releaseTask(actor, taskId, body);
+        sendJson(200, { task }, actor);
         return;
       }
       if (action === 'progress') {
         if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
         const body = await this.readJsonBody(req);
-        const task = this.board.postProgress(actor, taskId, body);
-        this.sendJson(res, 200, { task }, actor);
+        const task = rt.board.postProgress(actor, taskId, body);
+        sendJson(200, { task }, actor);
         return;
       }
       if (action === 'dependencies') {
         if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
         const body = await this.readJsonBody(req);
-        const task = this.board.addDependencies(actor, taskId, body);
-        this.sendJson(res, 200, { task }, actor);
+        const task = rt.board.addDependencies(actor, taskId, body);
+        sendJson(200, { task }, actor);
         return;
       }
     }
@@ -849,14 +1173,14 @@ export class FixerboardApp {
     if (taskDetailMatch) {
       const taskId = this.decodeSegment(taskDetailMatch[1] as string);
       if (method === 'GET') {
-        const task = this.board.getTaskDetail(actor, taskId);
-        this.sendJson(res, 200, { task }, actor);
+        const task = rt.board.getTaskDetail(actor, taskId);
+        sendJson(200, { task }, actor);
         return;
       }
       if (method === 'PATCH') {
         const body = await this.readJsonBody(req);
-        const task = this.board.updateTask(actor, taskId, body);
-        this.sendJson(res, 200, { task }, actor);
+        const task = rt.board.updateTask(actor, taskId, body);
+        sendJson(200, { task }, actor);
         return;
       }
       this.methodNotAllowed(res, ['GET', 'PATCH']);
@@ -867,12 +1191,12 @@ export class FixerboardApp {
     // ---------------------------------------------------------------------
     if (pathname === '/api/events') {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
-      const page = this.board.listEvents(actor, {
+      const page = rt.board.listEvents(actor, {
         after: query.get('after') ?? undefined,
         limit: query.get('limit') ?? undefined,
         taskId: query.get('taskId') ?? undefined,
       });
-      this.sendJson(res, 200, page, actor);
+      sendJson(200, page, actor);
       return;
     }
 
@@ -881,7 +1205,7 @@ export class FixerboardApp {
     // ---------------------------------------------------------------------
     if (pathname === '/api/messages') {
       if (method === 'GET') {
-        const messages = this.board.listMessages(actor, {
+        const messages = rt.board.listMessages(actor, {
           box: query.get('box') ?? undefined,
           unacknowledged: query.get('unacknowledged') ?? undefined,
           taskId: query.get('taskId') ?? undefined,
@@ -889,15 +1213,15 @@ export class FixerboardApp {
           limit: query.get('limit') ?? undefined,
           offset: query.get('offset') ?? undefined,
         });
-        this.sendJson(res, 200, { messages, count: messages.length }, actor);
+        sendJson(200, { messages, count: messages.length }, actor);
         return;
       }
       if (method === 'POST') {
         const body = await this.readJsonBody(req);
-        const result = this.board.sendMessage(actor, body, { idempotencyKey: this.idempotencyKeyFrom(req) });
+        const result = rt.board.sendMessage(actor, body, { idempotencyKey: this.idempotencyKeyFrom(req) });
         const headers: Record<string, string> = {};
         if (result.replayed) headers['Idempotency-Replayed'] = 'true';
-        this.sendJson(res, result.replayed ? 200 : 201, result, actor, headers);
+        sendJson(result.replayed ? 200 : 201, result, actor, headers);
         return;
       }
       this.methodNotAllowed(res, ['GET', 'POST']);
@@ -905,22 +1229,22 @@ export class FixerboardApp {
     if (pathname === '/api/messages/ack') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       const body = await this.readJsonBody(req);
-      const result = this.board.ackMessages(actor, body);
-      this.sendJson(res, 200, result, actor);
+      const result = rt.board.ackMessages(actor, body);
+      sendJson(200, result, actor);
       return;
     }
     const messageAckMatch = /^\/api\/messages\/([^/]+)\/ack$/.exec(pathname);
     if (messageAckMatch) {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
-      const result = this.board.ackMessage(actor, this.decodeSegment(messageAckMatch[1] as string));
-      this.sendJson(res, 200, result, actor);
+      const result = rt.board.ackMessage(actor, this.decodeSegment(messageAckMatch[1] as string));
+      sendJson(200, result, actor);
       return;
     }
     const messageDetailMatch = /^\/api\/messages\/([^/]+)$/.exec(pathname);
     if (messageDetailMatch) {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
-      const message = this.board.getMessage(actor, this.decodeSegment(messageDetailMatch[1] as string));
-      this.sendJson(res, 200, { message }, actor);
+      const message = rt.board.getMessage(actor, this.decodeSegment(messageDetailMatch[1] as string));
+      sendJson(200, { message }, actor);
       return;
     }
 
@@ -929,14 +1253,14 @@ export class FixerboardApp {
     // ---------------------------------------------------------------------
     if (pathname === '/api/chat/conversations') {
       if (method === 'GET') {
-        const conversations = this.chat.listConversations(actor);
-        this.sendJson(res, 200, { conversations, count: conversations.length }, actor);
+        const conversations = rt.chat.listConversations(actor);
+        sendJson(200, { conversations, count: conversations.length }, actor);
         return;
       }
       if (method === 'POST') {
         const body = await this.readJsonBody(req);
-        const result = this.chat.createConversation(actor, body);
-        this.sendJson(res, result.replayed ? 200 : 201, result, actor);
+        const result = rt.chat.createConversation(actor, body);
+        sendJson(result.replayed ? 200 : 201, result, actor);
         return;
       }
       this.methodNotAllowed(res, ['GET', 'POST']);
@@ -946,22 +1270,22 @@ export class FixerboardApp {
     if (chatMessagesMatch) {
       const conversationId = this.decodeSegment(chatMessagesMatch[1] as string);
       if (method === 'GET') {
-        const page = this.chat.listMessages(actor, conversationId, {
+        const page = rt.chat.listMessages(actor, conversationId, {
           after: query.get('after') ?? undefined,
           before: query.get('before') ?? undefined,
           limit: query.get('limit') ?? undefined,
         });
-        this.sendJson(res, 200, page, actor);
+        sendJson(200, page, actor);
         return;
       }
       if (method === 'POST') {
         const body = await this.readJsonBody(req);
-        const result = this.chat.sendMessage(actor, conversationId, body, {
+        const result = rt.chat.sendMessage(actor, conversationId, body, {
           idempotencyKey: this.idempotencyKeyFrom(req),
         });
         const headers: Record<string, string> = {};
         if (result.replayed) headers['Idempotency-Replayed'] = 'true';
-        this.sendJson(res, result.replayed ? 200 : 201, result, actor, headers);
+        sendJson(result.replayed ? 200 : 201, result, actor, headers);
         return;
       }
       this.methodNotAllowed(res, ['GET', 'POST']);
@@ -971,16 +1295,16 @@ export class FixerboardApp {
     if (chatReadMatch) {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       const body = await this.readJsonBody(req);
-      const result = this.chat.markRead(actor, this.decodeSegment(chatReadMatch[1] as string), body);
-      this.sendJson(res, 200, result, actor);
+      const result = rt.chat.markRead(actor, this.decodeSegment(chatReadMatch[1] as string), body);
+      sendJson(200, result, actor);
       return;
     }
 
     const chatDetailMatch = /^\/api\/chat\/conversations\/([^/]+)$/.exec(pathname);
     if (chatDetailMatch) {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
-      const conversation = this.chat.getConversation(actor, this.decodeSegment(chatDetailMatch[1] as string));
-      this.sendJson(res, 200, { conversation }, actor);
+      const conversation = rt.chat.getConversation(actor, this.decodeSegment(chatDetailMatch[1] as string));
+      sendJson(200, { conversation }, actor);
       return;
     }
 
@@ -990,27 +1314,27 @@ export class FixerboardApp {
     if (pathname === '/api/weixin/status') {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
       if (actor.kind !== 'admin') throw new HttpError(403, 'forbidden', 'WeChat bridge requires the board admin');
-      this.sendJson(res, 200, this.weixin.status(), actor);
+      sendJson(200, rt.weixin.status(), actor);
       return;
     }
     if (pathname === '/api/weixin/connect') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       if (actor.kind !== 'admin') throw new HttpError(403, 'forbidden', 'WeChat bridge requires the board admin');
       const body = await this.readJsonBody(req);
-      this.sendJson(res, 200, await this.weixin.connect(actor, body), actor);
+      sendJson(200, await rt.weixin.connect(actor, body), actor);
       return;
     }
     if (pathname === '/api/weixin/disconnect') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       if (actor.kind !== 'admin') throw new HttpError(403, 'forbidden', 'WeChat bridge requires the board admin');
-      this.sendJson(res, 200, await this.weixin.disconnect(actor), actor);
+      sendJson(200, await rt.weixin.disconnect(actor), actor);
       return;
     }
     if (pathname === '/api/weixin/verify-code') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       if (actor.kind !== 'admin') throw new HttpError(403, 'forbidden', 'WeChat bridge requires the board admin');
       const body = await this.readJsonBody(req);
-      this.sendJson(res, 200, await this.weixin.submitVerifyCode(actor, body), actor);
+      sendJson(200, await rt.weixin.submitVerifyCode(actor, body), actor);
       return;
     }
 
@@ -1024,11 +1348,11 @@ export class FixerboardApp {
       res.on('close', () => {
         if (!res.writableEnded) clientClosed = true;
       });
-      const result = await this.board.checkIn(actor, body, {
+      const result = await rt.board.checkIn(actor, body, {
         shouldStop: () => this.closing || clientClosed,
       });
       if (clientClosed || res.writableEnded) return;
-      this.sendJson(res, 200, result, actor);
+      sendJson(200, result, actor);
       return;
     }
 
@@ -1037,18 +1361,18 @@ export class FixerboardApp {
     // ---------------------------------------------------------------------
     if (pathname === '/api/offclock') {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
-      this.sendJson(res, 200, this.offclock.get(actor), actor);
+      sendJson(200, rt.offclock.get(actor), actor);
       return;
     }
     if (pathname === '/api/offclock/start') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
-      this.sendJson(res, 201, this.offclock.start(actor), actor);
+      sendJson(201, rt.offclock.start(actor), actor);
       return;
     }
     if (pathname === '/api/offclock/end') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       const body = await this.readJsonBody(req);
-      this.sendJson(res, 200, this.offclock.end(actor, body), actor);
+      sendJson(200, rt.offclock.end(actor, body), actor);
       return;
     }
 
@@ -1058,21 +1382,21 @@ export class FixerboardApp {
     if (pathname === '/api/context/read') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       const body = await this.readJsonBody(req);
-      const result = await this.context.read(actor, body);
-      this.sendJson(res, 200, result, actor);
+      const result = await rt.context.read(actor, body);
+      sendJson(200, result, actor);
       return;
     }
     if (pathname === '/api/context/ack') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       const body = await this.readJsonBody(req);
-      const result = this.context.ack(actor, body);
-      this.sendJson(res, 200, result, actor);
+      const result = rt.context.ack(actor, body);
+      sendJson(200, result, actor);
       return;
     }
     if (pathname === '/api/context/state') {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
-      const state = this.context.getState(actor, query.get('agentId') ?? undefined);
-      this.sendJson(res, 200, { ...state, count: state.states.length }, actor);
+      const state = rt.context.getState(actor, query.get('agentId') ?? undefined);
+      sendJson(200, { ...state, count: state.states.length }, actor);
       return;
     }
 

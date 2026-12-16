@@ -646,3 +646,206 @@ test('renderAuthPanels: first-run shows create-admin, remote shows server fallba
   assert.equal(byId.get('register-form').hidden, true);
   assert.equal(byId.get('register-pending').hidden, false);
 });
+
+test('workspace selectors wire per-space requests, keep default reachable before sign-in, and bind static listeners once', async () => {
+  const html = await readRepoFile('public/index.html');
+  assert.match(html, /id="login-workspace-select"/);
+  assert.match(html, /id="workspace-select"/);
+  assert.match(html, /id="new-workspace-btn"/);
+
+  const app = await readRepoFile('public/app.js');
+  assert.match(app, /const WORKSPACE_STORAGE_KEY = 'fixerboard_workspace'/);
+  assert.match(app, /headers\['X-Fixerboard-Workspace'\] = state\.workspaceId/);
+  assert.match(app, /function switchWorkspace\(workspaceId\)/);
+  assert.match(app, /clearSession\(\);\n\s*void boot\(\);/);
+
+  // A workspace switch re-runs boot(); static event handlers must not stack.
+  const bindStart = app.indexOf('let staticEventsBound = false;');
+  const bindEnd = app.indexOf('// Apply the initial locale before the first paint');
+  assert.ok(bindStart >= 0 && bindEnd > bindStart, 'could not slice bindStaticEvents');
+  const docListeners = [];
+  const nodeListeners = new Map();
+  const nodeFor = (id) => {
+    if (!nodeListeners.has(id)) nodeListeners.set(id, []);
+    return {
+      addEventListener: (type) => nodeListeners.get(id).push(type),
+      hidden: false,
+      dataset: {},
+      value: '',
+    };
+  };
+  const documentMock = {
+    getElementById: (id) => nodeFor(id),
+    querySelectorAll: () => [],
+    addEventListener: (type) => docListeners.push(type),
+  };
+  const binders = runInNewContext(
+    [app.slice(bindStart, bindEnd), '({ bindStaticEvents })'].join('\n'),
+    { document: documentMock, refreshNow: () => {}, closeModal: () => {} },
+  );
+  binders.bindStaticEvents();
+  binders.bindStaticEvents();
+  assert.deepEqual(nodeListeners.get('login-form'), ['submit']);
+  assert.deepEqual(nodeListeners.get('workspace-select'), ['change']);
+  assert.deepEqual(nodeListeners.get('login-workspace-select'), ['change']);
+  assert.deepEqual(nodeListeners.get('logout-button'), ['click']);
+  assert.deepEqual(docListeners, ['keydown']);
+
+  // Before sign-in the full catalog is unavailable; the fallback selector
+  // still offers default plus the remembered non-default workspace.
+  const syncStart = app.indexOf('function syncWorkspaceSelectors()');
+  const syncEnd = app.indexOf('\nasync function loadWorkspaces()', syncStart);
+  assert.ok(syncStart >= 0 && syncEnd > syncStart, 'could not slice syncWorkspaceSelectors');
+  const selects = new Map();
+  const makeSelect = (id) => {
+    const select = {
+      id,
+      options: [],
+      value: '',
+      replaceChildren(...options) {
+        this.options = options;
+      },
+    };
+    selects.set(id, select);
+    return select;
+  };
+  const newWorkspaceButton = { hidden: false };
+  const nodes = new Map([
+    ['workspace-select', makeSelect('workspace-select')],
+    ['login-workspace-select', makeSelect('login-workspace-select')],
+    ['new-workspace-btn', newWorkspaceButton],
+  ]);
+  const state = { workspaceId: 'second', workspaces: [], actor: null };
+  const sync = runInNewContext(
+    [app.slice(syncStart, syncEnd), '({ syncWorkspaceSelectors })'].join('\n'),
+    {
+      state,
+      DEFAULT_WORKSPACE_ID: 'default',
+      el: (tag, attrs, text) => ({ tag, attrs, text }),
+      document: { getElementById: (id) => nodes.get(id) ?? null },
+    },
+  );
+  sync.syncWorkspaceSelectors();
+  assert.deepEqual(selects.get('login-workspace-select').options.map((option) => option.attrs.value), ['default', 'second']);
+  assert.equal(selects.get('login-workspace-select').value, 'second');
+  assert.equal(newWorkspaceButton.hidden, true);
+
+  // A stale cached catalog that does not yet contain the selected (just
+  // created) workspace must still render and select the actual request target.
+  state.workspaces = [
+    { id: 'default', name: 'Default', isDefault: true },
+    { id: 'second', name: 'Second space', isDefault: false },
+  ];
+  state.workspaceId = 'created';
+  sync.syncWorkspaceSelectors();
+  for (const selectId of ['workspace-select', 'login-workspace-select']) {
+    const select = selects.get(selectId);
+    assert.deepEqual(select.options.map((option) => option.attrs.value), ['default', 'second', 'created']);
+    assert.equal(select.value, 'created');
+  }
+});
+
+test('buildMcpConfig adds FIXERBOARD_WORKSPACE only for non-default workspaces', async () => {
+  const app = await readRepoFile('public/app.js');
+  const start = app.indexOf('function buildMcpConfig(token)');
+  const end = app.indexOf('\nasync function ensureSetup()', start);
+  assert.ok(start >= 0 && end > start, 'could not slice buildMcpConfig');
+  const state = {
+    workspaceId: 'default',
+    setup: { mcpServerPath: '/opt/fixerboard/src/mcp-server.ts' },
+  };
+  const windowMock = { location: { origin: 'http://127.0.0.1:4317' } };
+  const ui = runInNewContext(
+    [app.slice(start, end), '({ buildMcpConfig })'].join('\n'),
+    { state, window: windowMock, DEFAULT_WORKSPACE_ID: 'default' },
+  );
+
+  const defaultConfig = JSON.parse(JSON.stringify(ui.buildMcpConfig('token-default')));
+  assert.deepEqual(defaultConfig.mcpServers.fixerboard, {
+    command: 'node',
+    args: ['/opt/fixerboard/src/mcp-server.ts'],
+    env: {
+      FIXERBOARD_BOARD_URL: 'http://127.0.0.1:4317',
+      FIXERBOARD_AGENT_TOKEN: 'token-default',
+    },
+  });
+  assert.equal('FIXERBOARD_WORKSPACE' in defaultConfig.mcpServers.fixerboard.env, false);
+
+  state.workspaceId = 'second';
+  const secondConfig = ui.buildMcpConfig('token-second');
+  assert.equal(secondConfig.mcpServers.fixerboard.env.FIXERBOARD_WORKSPACE, 'second');
+  assert.equal(secondConfig.mcpServers.fixerboard.env.FIXERBOARD_BOARD_URL, 'http://127.0.0.1:4317');
+  assert.equal(secondConfig.mcpServers.fixerboard.env.FIXERBOARD_AGENT_TOKEN, 'token-second');
+});
+
+test('creating a workspace adds it to the cached catalog before switching to it', async () => {
+  const app = await readRepoFile('public/app.js');
+  const start = app.indexOf('function openCreateWorkspaceModal()');
+  const end = app.indexOf('\nfunction stopTimers()', start);
+  assert.ok(start >= 0 && end > start, 'could not slice openCreateWorkspaceModal');
+  const state = {
+    workspaceId: 'default',
+    workspaces: [{ id: 'default', name: 'Default', isDefault: true }],
+    actor: { kind: 'admin' },
+  };
+  let submitHandler;
+  const createdNodes = [];
+  const makeNode = (tag, attrs = {}) => {
+    const node = {
+      tag,
+      attrs,
+      hidden: false,
+      value: attrs.value || '',
+      id: '',
+      children: [],
+      text: '',
+      addEventListener(type, handler) {
+        if (type === 'submit') submitHandler = handler;
+      },
+      focus() {},
+    };
+    createdNodes.push(node);
+    return node;
+  };
+  const calls = { switched: [], toasts: [], closed: 0, modal: 0 };
+  const ui = runInNewContext(
+    [app.slice(start, end), '({ openCreateWorkspaceModal })'].join('\n'),
+    {
+      state,
+      el: (tag, attrs, ...children) => {
+        const node = makeNode(tag, attrs);
+        node.children = children;
+        node.text = children.filter((child) => typeof child === 'string').join('');
+        return node;
+      },
+      tr: (key) => key,
+      api: async (method, apiPath, options) => {
+        assert.equal(method, 'POST');
+        assert.equal(apiPath, '/api/workspaces');
+        assert.equal(options.body.name, 'Created space');
+        return {
+          workspace: { id: 'created', name: 'Created space', createdAt: '2026-01-01T00:00:00.000Z', isDefault: false },
+        };
+      },
+      closeModal: () => {
+        calls.closed += 1;
+      },
+      toast: (text) => calls.toasts.push(text),
+      switchWorkspace: (id) => calls.switched.push(id),
+      loadWorkspaces: async () => {},
+      openModal: () => {
+        calls.modal += 1;
+      },
+    },
+  );
+  ui.openCreateWorkspaceModal();
+  assert.ok(submitHandler, 'create modal form must bind a submit handler');
+  const nameInput = createdNodes.find((node) => node.tag === 'input');
+  assert.ok(nameInput);
+  nameInput.value = 'Created space';
+  await submitHandler({ preventDefault() {} });
+  assert.deepEqual(state.workspaces.map((workspace) => workspace.id), ['default', 'created']);
+  assert.deepEqual(calls.switched, ['created']);
+  assert.equal(calls.closed, 1);
+  assert.equal(calls.toasts.length, 1);
+});

@@ -28,6 +28,9 @@ const REFRESH_INTERVAL_MS = 12_000;
 const REFRESH_MS = REFRESH_INTERVAL_MS;
 const CHAT_POLL_MS = 2_000;
 const WEIXIN_POLL_MS = 1_500;
+const WORKSPACE_STORAGE_KEY = 'fixerboard_workspace';
+const DEFAULT_WORKSPACE_ID = 'default';
+const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 // Status / priority display labels come from the i18n dictionary (status.*,
 // priority.*). The raw status codes stay unchanged everywhere else.
@@ -59,6 +62,15 @@ function browserLanguages() {
   }
 }
 
+function readStoredWorkspaceId() {
+  try {
+    const stored = localStorage.getItem(WORKSPACE_STORAGE_KEY);
+    return stored && WORKSPACE_ID_PATTERN.test(stored) ? stored : DEFAULT_WORKSPACE_ID;
+  } catch {
+    return DEFAULT_WORKSPACE_ID;
+  }
+}
+
 const state = {
   locale: resolveInitialLocale({ stored: readStoredLocale(), browserLanguages: browserLanguages() }),
   // In-memory session identity for stale chat-response guards. This is the
@@ -66,6 +78,10 @@ const state = {
   // written to storage.
   token: null,
   sessionId: null,
+  // Selected board workspace id; absent header (default) is the legacy V1
+  // workspace. Persisted in localStorage; every api() call carries it.
+  workspaceId: readStoredWorkspaceId(),
+  workspaces: [],
   session: null,
   actor: null,
   capabilities: {},
@@ -490,6 +506,9 @@ async function api(method, path, options = {}) {
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   if (sessionHeader && state.sessionId) headers['X-Fixerboard-Session'] = state.sessionId;
+  if (state.workspaceId && state.workspaceId !== DEFAULT_WORKSPACE_ID) {
+    headers['X-Fixerboard-Workspace'] = state.workspaceId;
+  }
   let response;
   try {
     const fetchOptions = {
@@ -522,6 +541,123 @@ async function api(method, path, options = {}) {
     throw error;
   }
   return data;
+}
+
+
+// ---------------------------------------------------------------------------
+// Workspaces (V2 Step A): one isolated board per workspace id. The selected
+// id is sent as X-Fixerboard-Workspace on every api() call; the default
+// workspace sends no header (legacy V1 behaviour). Human accounts, sessions,
+// and agent tokens are per workspace, so switching always re-runs the auth
+// flow for the newly selected workspace.
+// ---------------------------------------------------------------------------
+
+function syncWorkspaceSelectors() {
+  let list;
+  if (Array.isArray(state.workspaces) && state.workspaces.length > 0) {
+    list = [...state.workspaces];
+    // A just-created workspace may not be in the cached catalog yet; make
+    // sure the selector always shows the workspace the API will target.
+    if (!list.some((workspace) => workspace.id === state.workspaceId)) {
+      list.push({ id: state.workspaceId, name: state.workspaceId, isDefault: state.workspaceId === DEFAULT_WORKSPACE_ID });
+    }
+  } else {
+    // Before sign-in the catalog is not public; keep the default reachable
+    // plus the locally remembered workspace so a stored non-default choice
+    // never traps the sign-in screen.
+    list = [{ id: DEFAULT_WORKSPACE_ID, name: 'Default', isDefault: true }];
+    if (state.workspaceId !== DEFAULT_WORKSPACE_ID) {
+      list.push({ id: state.workspaceId, name: state.workspaceId, isDefault: false });
+    }
+  }
+  for (const selectId of ['workspace-select', 'login-workspace-select']) {
+    const select = document.getElementById(selectId);
+    if (!select) continue;
+    select.replaceChildren(...list.map((workspace) => el('option', { value: workspace.id }, workspace.name)));
+    select.value = state.workspaceId;
+  }
+  const newButton = document.getElementById('new-workspace-btn');
+  if (newButton) {
+    // Workspace creation is a default-workspace admin operation.
+    newButton.hidden = !(state.actor?.kind === 'admin' && state.workspaceId === DEFAULT_WORKSPACE_ID);
+  }
+}
+
+async function loadWorkspaces() {
+  try {
+    const data = await api('GET', '/api/workspaces', { suppressAuthRedirect: true });
+    if (Array.isArray(data.workspaces)) {
+      state.workspaces = data.workspaces;
+      syncWorkspaceSelectors();
+    }
+  } catch {
+    // Keep the current selection; the selector still shows the active workspace.
+    syncWorkspaceSelectors();
+  }
+}
+
+function switchWorkspace(workspaceId) {
+  if (!workspaceId || !WORKSPACE_ID_PATTERN.test(workspaceId) || workspaceId === state.workspaceId) return;
+  state.workspaceId = workspaceId;
+  try {
+    if (workspaceId === DEFAULT_WORKSPACE_ID) localStorage.removeItem(WORKSPACE_STORAGE_KEY);
+    else localStorage.setItem(WORKSPACE_STORAGE_KEY, workspaceId);
+  } catch {
+    // Storage may be unavailable; the choice still applies to this tab session.
+  }
+  syncWorkspaceSelectors();
+  // Per-workspace sessions/human accounts: drop all state and re-run the
+  // boot auth flow (session check, then onboarding/login) for the new space.
+  clearSession();
+  void boot();
+}
+
+function openCreateWorkspaceModal() {
+  const nameInput = el('input', {
+    class: 'input',
+    name: 'name',
+    type: 'text',
+    placeholder: tr('workspace.namePlaceholder'),
+    required: true,
+    maxlength: '80',
+    autocomplete: 'off',
+    spellcheck: 'false',
+  });
+  const errorNode = el('p', { class: 'form-error', role: 'alert', hidden: true });
+  const form = el('form', { class: 'modal-form' },
+    el('label', { class: 'field-label', for: 'new-workspace-name' }, tr('workspace.nameLabel')),
+    nameInput,
+    errorNode,
+    el('div', { class: 'modal-actions' },
+      el('button', { type: 'submit', class: 'btn btn-primary' }, tr('workspace.createSubmit')),
+    ),
+  );
+  nameInput.id = 'new-workspace-name';
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    errorNode.hidden = true;
+    try {
+      const data = await api('POST', '/api/workspaces', { body: { name: nameInput.value } });
+      const created = data.workspace;
+      const createdId = created?.id;
+      closeModal();
+      if (createdId) {
+        if (!Array.isArray(state.workspaces)) state.workspaces = [];
+        if (!state.workspaces.some((workspace) => workspace.id === createdId)) {
+          state.workspaces.push(created);
+        }
+        toast(tr('workspace.created'));
+        switchWorkspace(createdId);
+      } else {
+        await loadWorkspaces();
+      }
+    } catch (error) {
+      errorNode.textContent = error.message || tr('common.requestFailed', { status: error.status || '' });
+      errorNode.hidden = false;
+    }
+  });
+  openModal({ title: tr('workspace.createTitle'), body: form, className: 'modal-narrow', kind: 'workspace-new' });
+  nameInput.focus();
 }
 
 function stopTimers() {
@@ -689,6 +825,7 @@ function clearSession(message = '') {
     section.hidden = section.id !== 'view-board';
   }
   renderOffclock();
+  if (typeof syncWorkspaceSelectors === 'function') syncWorkspaceSelectors();
   showLogin(message);
 }
 
@@ -756,6 +893,7 @@ function showLogin(message = '') {
   const registerSubmit = document.getElementById('register-submit');
   if (registerSubmit) registerSubmit.disabled = false;
   renderAuthPanels();
+  if (typeof syncWorkspaceSelectors === 'function') syncWorkspaceSelectors();
   const onboarding = state.onboarding || {};
   const hasAdmin = onboarding.hasAdmin !== false;
   const firstAdminVisible = !hasAdmin && onboarding.canBootstrapAdmin !== false;
@@ -872,6 +1010,8 @@ async function enterApp() {
   document.getElementById('app-view').hidden = false;
   state.mail.box = state.actor.kind === 'admin' ? 'all' : 'inbox';
   renderActorChip();
+  if (typeof syncWorkspaceSelectors === 'function') syncWorkspaceSelectors();
+  if (typeof loadWorkspaces === 'function') void loadWorkspaces();
   updateNavForRole();
   renderOffclock();
   renderInboxBadge();
@@ -3919,15 +4059,19 @@ function openRegisterModal() {
 }
 
 function buildMcpConfig(token) {
+  const env = {
+    FIXERBOARD_BOARD_URL: window.location.origin,
+    FIXERBOARD_AGENT_TOKEN: token,
+  };
+  if (state.workspaceId && state.workspaceId !== DEFAULT_WORKSPACE_ID) {
+    env.FIXERBOARD_WORKSPACE = state.workspaceId;
+  }
   return {
     mcpServers: {
       fixerboard: {
         command: 'node',
         args: [state.setup?.mcpServerPath || 'src/mcp-server.ts'],
-        env: {
-          FIXERBOARD_BOARD_URL: window.location.origin,
-          FIXERBOARD_AGENT_TOKEN: token,
-        },
+        env,
       },
     },
   };
@@ -4803,7 +4947,11 @@ function applyAuthSuccess(data) {
   state.onboarding = { loaded: true, hasAdmin: true, canBootstrapAdmin: false, registrationOpen: true };
 }
 
+let staticEventsBound = false;
+
 function bindStaticEvents() {
+  if (staticEventsBound) return;
+  staticEventsBound = true;
   document.getElementById('login-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const usernameInput = document.getElementById('login-username');
@@ -5037,6 +5185,10 @@ function bindStaticEvents() {
   }
   document.getElementById('brand-home').addEventListener('click', () => switchView('board'));
   document.getElementById('refresh-button').addEventListener('click', refreshNow);
+  for (const selectId of ['workspace-select', 'login-workspace-select']) {
+    document.getElementById(selectId)?.addEventListener('change', (event) => switchWorkspace(event.target.value));
+  }
+  document.getElementById('new-workspace-btn')?.addEventListener('click', () => openCreateWorkspaceModal());
   document.getElementById('logout-button').addEventListener('click', () => {
     void handleLogout();
   });

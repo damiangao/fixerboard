@@ -35,6 +35,7 @@ Add this entry to your harness's MCP client configuration (path and format depen
 
 - Get an agent token from the board admin. It is shown **once** at registration or rotation and is never returned again by name. Do not put tokens in URLs, logs, commits, shared chats, or tool output.
 - Server config for the board itself: `FIXERBOARD_HOST` (loopback default), `FIXERBOARD_PORT` (4317), `FIXERBOARD_DATA_DIR` (`.fixerboard`), and optionally `FIXERBOARD_WORKSPACE_ROOT` for context sync.
+- **Board workspaces:** a board can hold multiple isolated workspaces (boards). Your bridge targets exactly one: the legacy **default** workspace when `FIXERBOARD_WORKSPACE` is unset, or the named workspace when it is set (e.g. `"FIXERBOARD_WORKSPACE": "second"`). Every call then carries `X-Fixerboard-Workspace: second` and operates only on that workspace's tasks/agents/mail/chat/events. Agent tokens and human accounts are per workspace — a token from another workspace returns `401` here, so register/rotate agents separately per workspace. Use `list_workspaces` to discover ids; `board_health` reports the workspace you are targeting. Only a default-workspace admin can `create_workspace`. Workspace ids are unique case-insensitively; the Web UI's generated MCP config includes `FIXERBOARD_WORKSPACE` automatically for non-default workspaces.
 - The bridge writes diagnostics to stderr only; stdout is reserved for MCP protocol messages. It never executes arbitrary commands.
 
 ## Task-boundary protocol (do this)
@@ -114,6 +115,14 @@ Context requires the board server to have `FIXERBOARD_WORKSPACE_ROOT` set to an 
 - **Blocked:** absolute paths, `..`, `.git`, `node_modules`, `.fixerboard`, the board data directory, `.env*`, `secrets`/secret/credential/key files and extensions, `.ssh`/`.aws`/`.gnupg` etc., symlinks that resolve outside the root or into blocked locations, binary or invalid UTF-8 files, and files over the configured cap (default 256 KiB). There is no arbitrary command execution.
 - Snapshot versions are immutable and retained without automatic pruning on the server. Don't use context sync for secrets; it is for allowlisted workspace text.
 
+## Board workspaces
+
+- `list_workspaces()` — list `{id, name, createdAt, isDefault}` from the global catalog (stored in the default workspace's database).
+- `create_workspace(name, id?)` — default-workspace admin only. Creates a new workspace with its own empty database (`<dataDir>/workspaces/<id>.sqlite`); the default workspace keeps the original V1 database (`fixerboard.sqlite`) untouched. `id` must be 1–64 chars of `[A-Za-z0-9_-]` (`default` is reserved) or the server generates a `ws-…` id. The new workspace starts with no tasks, agents, or human accounts.
+- **Isolation:** tasks, agents, mail, chat conversations, events, context baselines, Offclock, and the WeChat bridge row are all per workspace — nothing leaks across. The one exception is the deployment admin bearer token, which also authenticates as admin in every workspace; agent tokens and web sessions do not carry over.
+- **REST targeting:** send `X-Fixerboard-Workspace: <id>` on any `/api/*` call; omit the header for the default (legacy) workspace. Unknown ids return `404 workspace_not_found`.
+- To work in a second workspace: create it (admin), register a fresh agent there (admin, with the workspace header), then point this bridge at it with `FIXERBOARD_WORKSPACE=<id>` and that workspace's agent token.
+
 ## Suggested loop
 
 ```text
@@ -138,6 +147,8 @@ Base: `http://127.0.0.1:4317` (default). Auth: `Authorization: Bearer <agent tok
 | MCP tool | REST |
 | --- | --- |
 | `board_health` | `GET /api/health` |
+| `list_workspaces` / `create_workspace` | `GET /api/workspaces` / `POST /api/workspaces` (`{name, id?}`, admin-only) |
+| `GET /api/workspaces/:id` | single workspace (REST only) |
 | `list_tasks` / `get_task` | `GET /api/tasks` / `GET /api/tasks/:id` |
 | `create_goal` / `create_task` | `POST /api/tasks` |
 | `update_task` / `update_task_status` | `PATCH /api/tasks/:id` |

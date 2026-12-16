@@ -377,7 +377,7 @@ export class WeixinBridgeService {
   }
 
   resume(): void {
-    if (this.closed) return;
+    if (this.closed || this.runtime || this.setup) return;
     const row = this.store.get<PersistedBridgeRow>('SELECT * FROM weixin_bridge WHERE id = 1');
     if (!row) return;
     let baseUrl: string;

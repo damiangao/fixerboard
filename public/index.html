@@ -34,6 +34,11 @@
         </div>
         <p class="login-tagline" data-i18n="login.tagline">Goals, tasks, and hand-offs — all in one calm place.</p>
 
+        <div class="workspace-row">
+          <label class="field-label" for="login-workspace-select" data-i18n="workspace.label">Workspace</label>
+          <select id="login-workspace-select" class="select workspace-select"></select>
+        </div>
+
         <div class="auth-card">
           <div id="auth-tabs" class="auth-tabs" role="tablist" aria-label="Account access" data-i18n-aria-label="auth.tabsLabel" hidden>
             <button type="button" id="auth-tab-login" class="auth-tab is-active" role="tab" aria-selected="true" aria-controls="login-panel" data-i18n="auth.loginTab">Login</button>
@@ -161,6 +166,9 @@
             <button type="button" id="nav-setup" class="nav-btn" data-view="setup" data-i18n="nav.setup">Skill setup</button>
           </nav>
           <div class="topbar-actions">
+            <label class="workspace-label field-label" for="workspace-select" data-i18n="workspace.label">Workspace</label>
+            <select id="workspace-select" class="select workspace-select"></select>
+            <button type="button" id="new-workspace-btn" class="btn btn-ghost btn-small" hidden data-i18n="workspace.new">+ New workspace</button>
             <button type="button" id="inbox-button" class="inbox-chip" hidden aria-label="Open inbox">
               <span aria-hidden="true">✉</span><span id="inbox-count">Inbox</span>
             </button>
