@@ -1,0 +1,648 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { chatMemberPayload } from '../public/chat-state.js';
+import { stringKeys, t } from '../public/i18n.js';
+
+const repo = new URL('../', import.meta.url);
+
+async function readRepoFile(relativePath) {
+  return readFile(new URL(relativePath, repo), 'utf8');
+}
+
+test('web login replaces the token form with username/password, remember-me default, and invite acceptance', async () => {
+  const html = await readRepoFile('public/index.html');
+  assert.match(html, /<form id="login-form"/);
+  assert.match(html, /id="login-username"/);
+  assert.match(html, /id="login-password"[^>]*type="password"/);
+  assert.match(html, /id="login-remember"[^>]*type="checkbox"[^>]*checked/);
+  assert.doesNotMatch(html, /login-token|tokenPlaceholder|Board token|看板令牌/);
+  assert.match(html, /id="accept-invite-form"/);
+  assert.match(html, /id="accept-invite-token"/);
+  assert.match(html, /id="accept-invite-password"/);
+  assert.match(html, /id="nav-members"/);
+  assert.match(html, /id="view-members"/);
+  assert.match(html, /id="members-list"/);
+  assert.match(html, /id="invite-member-btn"/);
+  assert.match(html, /data-i18n="login\.remember"/);
+  assert.match(html, /data-i18n="members\.invite"/);
+});
+
+test('browser auth never caches tokens: cookie session, same-origin credentials, and stale-tab session header', async () => {
+  const app = await readRepoFile('public/app.js');
+  assert.doesNotMatch(app, /sessionStorage/);
+  assert.doesNotMatch(app, /SESSION_KEY|fixerboard_token/);
+  assert.doesNotMatch(app, /Authorization/);
+  assert.doesNotMatch(app, /Bearer /);
+  assert.match(app, /credentials: 'same-origin'/);
+  assert.match(app, /X-Fixerboard-Session/);
+  assert.match(app, /\/api\/auth\/login/);
+  assert.match(app, /\/api\/auth\/logout/);
+  assert.match(app, /\/api\/auth\/accept-invite/);
+  assert.match(app, /rememberMe: Boolean\(rememberInput\?\.checked\)/);
+  assert.match(app, /passwordInput\.value = ''/);
+  assert.match(app, /session_changed/);
+  assert.match(app, /login\.sessionChanged/);
+  assert.match(app, /members\.inviteCreatedTitle/);
+  assert.match(app, /openInviteMemberModal/);
+  assert.match(app, /loadMembers/);
+  assert.match(app, /\/api\/members/);
+  assert.match(app, /X-Fixerboard-Session/);
+  const loginSlice = app.slice(app.indexOf("document.getElementById('login-form')"), app.indexOf('const acceptInviteForm'));
+  assert.match(loginSlice, /POST', '\/api\/auth\/login'/);
+  assert.match(loginSlice, /sessionHeader: false/);
+  assert.doesNotMatch(loginSlice, /Bearer|Authorization|sessionStorage/);
+});
+
+test('member chat payloads support member userId selectors while preserving admin/agent payloads', () => {
+  assert.deepEqual(chatMemberPayload({ kind: 'admin' }), { kind: 'admin' });
+  assert.deepEqual(chatMemberPayload({ kind: 'agent', agentId: 'agt_1' }), { kind: 'agent', agentId: 'agt_1' });
+  assert.deepEqual(chatMemberPayload({ kind: 'member', userId: 'usr_1' }), { kind: 'member', userId: 'usr_1' });
+  assert.throws(() => chatMemberPayload({ kind: 'member', userId: '' }), /userId/);
+  assert.throws(() => chatMemberPayload({ kind: 'agent', agentId: null }), /agentId/);
+});
+
+test('member/login UI strings exist in both languages and distinguish members from admins', () => {
+  const enKeys = new Set(stringKeys('en'));
+  const zhKeys = new Set(stringKeys('zh'));
+  for (const key of [
+    'login.usernameLabel',
+    'login.passwordLabel',
+    'login.remember',
+    'login.inviteSummary',
+    'login.inviteSubmit',
+    'login.sessionChanged',
+    'nav.members',
+    'members.invite',
+    'members.inviteCreatedTitle',
+    'members.roleAdmin',
+    'members.roleMember',
+    'detail.createdByMember',
+  ]) {
+    assert.ok(enKeys.has(key), `en key ${key}`);
+    assert.ok(zhKeys.has(key), `zh key ${key}`);
+  }
+  assert.notEqual(t('en', 'members.roleAdmin'), t('en', 'members.roleMember'));
+  assert.notEqual(t('zh', 'members.roleAdmin'), t('zh', 'members.roleMember'));
+  assert.notEqual(t('en', 'login.remember'), t('zh', 'login.remember'));
+  assert.notEqual(t('en', 'nav.members'), t('zh', 'nav.members'));
+});
+
+// ---------------------------------------------------------------------------
+// Session teardown / logout regressions (runnable via vm slices of app.js)
+// ---------------------------------------------------------------------------
+
+function mockNode(id, { hidden = false, textContent = '', value = '', dataset = {}, classes = [], children = [], events = null } = {}) {
+  const classSet = new Set(classes);
+  const node = {
+    id,
+    _hidden: hidden,
+    textContent,
+    value,
+    title: '',
+    disabled: false,
+    dataset: { ...dataset },
+    children: [...children],
+    _classes: classSet,
+    _attrs: {},
+    classList: {
+      toggle: (cls, force) => {
+        const shouldAdd = force === undefined ? !classSet.has(cls) : Boolean(force);
+        if (shouldAdd) classSet.add(cls);
+        else classSet.delete(cls);
+      },
+      add: (cls) => classSet.add(cls),
+      remove: (cls) => classSet.delete(cls),
+      contains: (cls) => classSet.has(cls),
+    },
+    replaceChildren(...next) { this.children = next; },
+    appendChild(child) { this.children.push(child); },
+    setAttribute(name, val) { this._attrs[name] = String(val); },
+    getAttribute(name) { return this._attrs[name]; },
+    focus() { this._focused = true; },
+  };
+  Object.defineProperty(node, 'hidden', {
+    configurable: true,
+    enumerable: true,
+    get() { return node._hidden; },
+    set(next) {
+      node._hidden = Boolean(next);
+      if (events) events.push({ id, value: Boolean(next) });
+    },
+  });
+  return node;
+}
+
+function mockDocument(nodes, navButtons, sections) {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return {
+    getElementById: (id) => byId.get(id) ?? null,
+    querySelectorAll: (selector) => {
+      if (selector === '.nav-btn') return navButtons;
+      if (selector === '.view') return sections;
+      return [];
+    },
+    querySelector: () => null,
+  };
+}
+
+async function sessionSlice(startMarker, endMarker) {
+  const source = await readRepoFile('public/app.js');
+  const start = source.indexOf(startMarker);
+  const end = source.indexOf(endMarker, start);
+  assert.ok(start >= 0 && end > start, `could not slice ${startMarker}`);
+  return source.slice(start, end);
+}
+
+async function createSessionHarness(apiImpl) {
+  const clearSessionSrc = await sessionSlice('function clearSession(message', '\nfunction handleAuthFailure');
+  const handleLogoutSrc = await sessionSlice('async function handleLogout()', '\nfunction showLogin');
+  const showLoginSrc = await sessionSlice('function showLogin(message', '\nasync function boot');
+  const draftTextarea = { id: 'chat-input', value: 'secret draft for c1', dataset: { conversationId: 'c1' } };
+  const historyNode = { id: 'chat-messages', textContent: 'secret history' };
+  const nodes = [
+    mockNode('boot-screen'),
+    mockNode('app-view'),
+    mockNode('login-view', { hidden: true }),
+    mockNode('login-error'),
+    mockNode('login-username', { value: 'old-user' }),
+    mockNode('login-password', { value: 'old-pass' }),
+    mockNode('login-submit'),
+    mockNode('board-search', { value: 'secret search' }),
+    mockNode('board-status-filter', { value: 'review' }),
+    mockNode('actor-chip', { children: [{ id: 'old-avatar' }], }),
+    mockNode('inbox-button', { classes: ['has-mail'] }),
+    mockNode('inbox-count', { textContent: 'Inbox \u00b7 3' }),
+    mockNode('agent-inbox-callout', { children: [{ id: 'old-callout' }] }),
+    mockNode('board-toolbar'),
+    mockNode('board-result-count', { textContent: '3 of 9 tasks match' }),
+    mockNode('board-stats', { children: [{ id: 'old-stat' }] }),
+    mockNode('board-empty', { children: [{ id: 'old-empty' }] }),
+    mockNode('board-columns', { children: [{ id: 'old-task-card' }] }),
+    mockNode('board-no-results', { children: [{ id: 'old-noresults' }] }),
+    mockNode('agents-list', { children: [{ id: 'old-agent' }] }),
+    mockNode('agents-count', { textContent: '7' }),
+    mockNode('mail-controls', { children: [{ id: 'old-mail-tabs' }] }),
+    mockNode('mail-notice', { children: [{ id: 'old-mail-notice' }], textContent: 'old notice' }),
+    mockNode('messages-list', { children: [{ id: 'old-mail' }] }),
+    mockNode('chat-list', { children: [{ id: 'old-conversation', textContent: 'secret preview' }] }),
+    mockNode('chat-pane-body', { children: [historyNode, draftTextarea] }),
+    mockNode('chat-total-unread', { textContent: '3 unread' }),
+    mockNode('members-list', { children: [{ id: 'old-member' }] }),
+    mockNode('members-count', { textContent: '5' }),
+    mockNode('context-view-content', { children: [{ id: 'old-context' }] }),
+    mockNode('setup-view-content', { children: [{ id: 'old-setup' }] }),
+    mockNode('toast-region', { children: [{ id: 'old-toast' }] }),
+  ];
+  nodes.find((node) => node.id === 'actor-chip').title = 'Signed in as old-agent';
+  const chatButton = mockNode('chat-nav', { dataset: { view: 'chat' }, classes: ['has-unread', 'is-active'] });
+  chatButton.dataset.unread = '3';
+  chatButton.setAttribute('aria-label', 'mentions');
+  const navButtons = [
+    mockNode('board-nav', { dataset: { view: 'board' } }),
+    chatButton,
+    mockNode('agents-nav', { dataset: { view: 'agents' } }),
+  ];
+  const sections = [
+    mockNode('view-board', { hidden: true }),
+    mockNode('view-chat'),
+    mockNode('view-agents', { hidden: true }),
+    mockNode('view-members', { hidden: true }),
+    mockNode('view-context', { hidden: true }),
+    mockNode('view-setup', { hidden: true }),
+  ];
+  const state = {
+    token: 'tok-old',
+    sessionId: 'ses_old',
+    session: { id: 'ses_old' },
+    actor: { kind: 'agent', name: 'old-agent', id: 'agt_old' },
+    capabilities: { canWrite: true },
+    setup: { version: '1' },
+    tasks: [{ id: 'tsk_1', title: 'secret task' }],
+    agents: [{ id: 'agt_old', name: 'old-agent' }],
+    members: [{ username: 'old-user' }],
+    messages: [{ id: 'msg_1', body: 'secret mail' }],
+    inbox: { pendingCount: 3 },
+    leaseTokens: new Map([['tsk_1', 'lease-secret']]),
+    offclock: { active: true, briefing: { counts: {} }, serverTime: 1 },
+    offclockRequest: 1,
+    offclockMutationRequest: 2,
+    board: { search: 'secret search', status: 'review' },
+    mail: { box: 'inbox', pendingOnly: true },
+    context: { agentId: 'agt_old', states: [{ path: 'secret.ts' }], pathInput: 'secret.ts', forceFull: true, readResult: { content: 'secret' }, readError: 'x' },
+    view: 'chat',
+    refreshing: true,
+    chat: {
+      conversations: [{ id: 'c1', unreadCount: 3, mentionCount: 1 }],
+      activeId: 'c1',
+      messages: [{ id: 'msg_1', body: 'secret chat' }],
+      nextCursor: 9, prevCursor: 1, hasMore: true, hasBefore: true,
+      drafts: { c1: 'secret draft for c1' }, taskLinks: { c1: 'tsk_1' }, sendKeys: {}, sending: {},
+      historyEpoch: 4, initialRequest: null, readPending: null, polling: true, loading: true, loadingOlder: true, loaded: true,
+    },
+  };
+  const calls = { stopTimers: 0, closeModal: 0, renderOffclock: 0 };
+  const toasts = [];
+  const apiCalls = [];
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const script = [clearSessionSrc, handleLogoutSrc, showLoginSrc, '({ clearSession, handleLogout })'].join('\n');
+  const ui = runInNewContext(script, {
+    state,
+    document: mockDocument(nodes, navButtons, sections),
+    stopTimers: () => { calls.stopTimers += 1; },
+    closeModal: () => { calls.closeModal += 1; },
+    renderOffclock: () => { calls.renderOffclock += 1; },
+    clearNode: (node) => { if (node) node.replaceChildren(); },
+    tr: (key) => t('en', key),
+    toast: (text, kind) => toasts.push({ text, kind }),
+    api: async (...args) => { apiCalls.push(args); return apiImpl(...args); },
+  });
+  return { ui, state, nodes, byId, navButtons, sections, calls, toasts, apiCalls };
+}
+
+test('clearSession clears rendered chat draft/history/badges and account views, then selects board', async () => {
+  const { ui, state, byId, navButtons, sections, calls } = await createSessionHarness(async () => ({ ok: true }));
+  ui.clearSession('session-expired-message');
+  assert.equal(state.actor, null);
+  assert.equal(state.token, null);
+  assert.equal(state.sessionId, null);
+  assert.equal(state.tasks.length, 0);
+  assert.equal(state.chat.conversations.length, 0);
+  assert.equal(state.chat.messages.length, 0);
+  assert.equal(Object.keys(state.chat.drafts).length, 0);
+  assert.equal(state.chat.activeId, null);
+  assert.equal(state.view, 'board');
+  assert.equal(state.refreshing, false);
+  assert.equal(calls.stopTimers, 1);
+  assert.equal(calls.closeModal, 1);
+  // Rendered chat draft + history are removed from the DOM, not just state.
+  assert.equal(byId.get('chat-pane-body').children.length, 0);
+  assert.equal(byId.get('chat-list').children.length, 0);
+  assert.equal(byId.get('chat-total-unread').hidden, true);
+  assert.equal(byId.get('chat-total-unread').textContent, '');
+  const chatButton = navButtons.find((button) => button.dataset.view === 'chat');
+  assert.equal(chatButton.classList.contains('has-unread'), false);
+  assert.equal('unread' in chatButton.dataset, false);
+  assert.equal(chatButton.getAttribute('aria-label'), t('en', 'nav.chat'));
+  // Header badges / identity cleared.
+  assert.equal(byId.get('actor-chip').children.length, 0);
+  assert.equal(byId.get('actor-chip').title, '');
+  assert.equal(byId.get('inbox-button').hidden, true);
+  assert.equal(byId.get('inbox-button').classList.contains('has-mail'), false);
+  assert.equal(byId.get('inbox-count').textContent, '');
+  assert.equal(byId.get('agent-inbox-callout').hidden, true);
+  assert.equal(byId.get('agent-inbox-callout').children.length, 0);
+  // Other account views cleared.
+  for (const id of ['board-stats', 'board-columns', 'agents-list', 'mail-controls', 'messages-list', 'members-list', 'context-view-content', 'setup-view-content', 'toast-region']) {
+    assert.equal(byId.get(id).children.length, 0, `${id} should be cleared`);
+  }
+  assert.equal(byId.get('board-search').value, '');
+  assert.equal(byId.get('board-status-filter').value, 'all');
+  assert.equal(byId.get('board-toolbar').hidden, true);
+  assert.equal(byId.get('board-result-count').textContent, '');
+  assert.equal(byId.get('agents-count').textContent, '0');
+  assert.equal(byId.get('members-count').textContent, '0');
+  // Board is selected while the app shell stays hidden; login is shown.
+  assert.equal(navButtons.find((button) => button.dataset.view === 'board').classList.contains('is-active'), true);
+  assert.equal(chatButton.classList.contains('is-active'), false);
+  assert.equal(sections.find((section) => section.id === 'view-board').hidden, false);
+  assert.equal(sections.find((section) => section.id === 'view-chat').hidden, true);
+  assert.equal(byId.get('app-view').hidden, true);
+  assert.equal(byId.get('login-view').hidden, false);
+  assert.equal(byId.get('login-error').textContent, 'session-expired-message');
+  assert.equal(byId.get('login-error').hidden, false);
+});
+
+test('enterApp selects board before revealing the next app (no previous-view flash)', async () => {
+  const source = await readRepoFile('public/app.js');
+  const start = source.indexOf('async function enterApp()');
+  const end = source.indexOf('\nfunction startTimers', start);
+  assert.ok(start >= 0 && end > start);
+  const events = [];
+  const nodes = [
+    mockNode('boot-screen', { events }),
+    mockNode('login-view', { events }),
+    mockNode('app-view', { hidden: true, events }),
+  ];
+  const navButtons = [
+    mockNode('board-nav', { dataset: { view: 'board' } }),
+    mockNode('chat-nav', { dataset: { view: 'chat' }, classes: ['is-active'] }),
+  ];
+  const sections = [
+    mockNode('view-board', { hidden: true, events }),
+    mockNode('view-chat', { events }),
+    mockNode('view-agents', { hidden: true, events }),
+  ];
+  const state = { actor: { kind: 'admin', name: 'new-admin' }, mail: {}, view: 'chat' };
+  const agentsGate = Promise.withResolvers();
+  const membersGate = Promise.withResolvers();
+  const switchViewCalls = [];
+  let timersStarted = 0;
+  const ui = runInNewContext([source.slice(start, end), '({ enterApp })'].join('\n'), {
+    state,
+    document: mockDocument(nodes, navButtons, sections),
+    renderActorChip: () => undefined,
+    updateNavForRole: () => undefined,
+    renderOffclock: () => undefined,
+    renderInboxBadge: () => undefined,
+    renderInboxCallout: () => undefined,
+    loadSetup: async () => undefined,
+    loadAgents: () => agentsGate.promise,
+    loadMembers: () => membersGate.promise,
+    switchView: async (...args) => { switchViewCalls.push(args); },
+    startTimers: () => { timersStarted += 1; },
+  });
+  const pending = ui.enterApp();
+  // enterApp runs synchronously up to the first await: board must already be
+  // selected and the app revealed only with board selected, while the
+  // account loads are still pending.
+  const revealIndex = events.findIndex((event) => event.id === 'app-view' && event.value === false);
+  const boardShowIndex = events.findIndex((event) => event.id === 'view-board' && event.value === false);
+  const chatHideIndex = events.findIndex((event) => event.id === 'view-chat' && event.value === true);
+  assert.ok(revealIndex >= 0, 'app-view should be revealed');
+  assert.ok(boardShowIndex >= 0 && boardShowIndex < revealIndex, 'board section is shown before app-view is revealed');
+  assert.ok(chatHideIndex >= 0 && chatHideIndex < revealIndex, 'previous chat view is hidden before app-view is revealed');
+  assert.equal(sections.find((section) => section.id === 'view-board').hidden, false);
+  assert.equal(sections.find((section) => section.id === 'view-chat').hidden, true);
+  assert.equal(navButtons[0].classList.contains('is-active'), true);
+  assert.equal(navButtons[1].classList.contains('is-active'), false);
+  assert.equal(switchViewCalls.length, 0, 'board selection happens before board data loads');
+  agentsGate.resolve();
+  membersGate.resolve();
+  await pending;
+  assert.equal(switchViewCalls.length, 1);
+  assert.equal(switchViewCalls[0][0], 'board');
+  assert.equal(switchViewCalls[0][1].silent, true);
+  assert.equal(timersStarted, 1);
+});
+
+test('handleLogout: success resets, network/server failures stay signed in, 401 resets', async () => {
+  // Success resets.
+  {
+    const harness = await createSessionHarness(async (method, path, options) => {
+      assert.equal(method, 'POST');
+      assert.equal(path, '/api/auth/logout');
+      assert.equal(options.suppressAuthRedirect, true);
+      return { ok: true, revoked: true };
+    });
+    await harness.ui.handleLogout();
+    assert.equal(harness.state.actor, null);
+    assert.equal(harness.byId.get('app-view').hidden, true);
+    assert.equal(harness.byId.get('login-view').hidden, false);
+    assert.deepEqual(harness.toasts, []);
+  }
+  // Network failure (no status) stays signed in with a localized retryable error.
+  {
+    const harness = await createSessionHarness(async () => { throw new Error(t('en', 'common.serverUnreachable')); });
+    await harness.ui.handleLogout();
+    assert.equal(harness.state.actor?.name, 'old-agent');
+    assert.equal(harness.state.token, 'tok-old');
+    assert.equal(harness.state.chat.drafts.c1, 'secret draft for c1');
+    assert.equal(harness.byId.get('app-view').hidden, false);
+    assert.equal(harness.byId.get('login-view').hidden, true);
+    assert.deepEqual(harness.byId.get('chat-pane-body').children.map((child) => child.id), ['chat-messages', 'chat-input']);
+    assert.deepEqual(harness.toasts, [{ text: t('en', 'header.signOutFailed'), kind: 'error' }]);
+    assert.equal(harness.calls.stopTimers, 0, 'failed logout must not stop timers / clear the session');
+  }
+  // Server failure (500) also stays signed in and does not surface the raw server text.
+  {
+    const harness = await createSessionHarness(async () => {
+      const error = new Error('internal boom');
+      error.status = 500;
+      error.code = 'internal';
+      throw error;
+    });
+    await harness.ui.handleLogout();
+    assert.equal(harness.state.actor?.name, 'old-agent');
+    assert.equal(harness.byId.get('app-view').hidden, false);
+    assert.deepEqual(harness.toasts, [{ text: t('en', 'header.signOutFailed'), kind: 'error' }]);
+  }
+  // Confirmed invalid session (401) resets with the session-expired message.
+  {
+    const harness = await createSessionHarness(async () => {
+      const error = new Error('unauthorized');
+      error.status = 401;
+      error.code = 'unauthorized';
+      throw error;
+    });
+    await harness.ui.handleLogout();
+    assert.equal(harness.state.actor, null);
+    assert.equal(harness.byId.get('login-error').textContent, t('en', 'login.sessionExpired'));
+    assert.deepEqual(harness.toasts, []);
+  }
+  // Confirmed changed session (401 session_changed) resets with its message.
+  {
+    const harness = await createSessionHarness(async () => {
+      const error = new Error('session changed');
+      error.status = 401;
+      error.code = 'session_changed';
+      throw error;
+    });
+    await harness.ui.handleLogout();
+    assert.equal(harness.state.actor, null);
+    assert.equal(harness.byId.get('login-error').textContent, t('en', 'login.sessionChanged'));
+  }
+  // The sign-out failure string is localized in both languages.
+  assert.ok(stringKeys('en').includes('header.signOutFailed'));
+  assert.ok(stringKeys('zh').includes('header.signOutFailed'));
+  assert.notEqual(t('en', 'header.signOutFailed'), t('zh', 'header.signOutFailed'));
+  assert.match(t('en', 'header.signOutFailed'), /still signed in/i);
+  assert.match(t('zh', 'header.signOutFailed'), /\u91cd\u8bd5/);
+  // The button delegates to handleLogout instead of unconditionally clearing.
+  const app = await readRepoFile('public/app.js');
+  assert.match(app, /logout-button.*addEventListener\('click', \(\) => \{\s*void handleLogout\(\);/s);
+  const logoutSlice = app.slice(app.indexOf('async function handleLogout()'), app.indexOf('\nfunction showLogin', app.indexOf('async function handleLogout()')));
+  assert.match(logoutSlice, /error\?\.status === 401/);
+  assert.match(logoutSlice, /header\.signOutFailed/);
+});
+
+test('auth onboarding: first-run admin form, Login/Register tabs, pending registration, invite route, and clean copy', async () => {
+  const html = await readRepoFile('public/index.html');
+  const authSlice = html.slice(html.indexOf('id="login-view"'), html.indexOf('id="app-view"'));
+  for (const id of [
+    'first-admin-form',
+    'first-admin-username',
+    'first-admin-password',
+    'first-admin-confirm',
+    'first-admin-error',
+    'first-admin-submit',
+    'remote-setup-panel',
+    'auth-tabs',
+    'auth-tab-login',
+    'auth-tab-register',
+    'login-panel',
+    'login-form',
+    'login-username',
+    'login-password',
+    'login-remember',
+    'accept-invite-panel',
+    'accept-invite-form',
+    'accept-invite-token',
+    'accept-invite-password',
+    'register-panel',
+    'register-form',
+    'register-username',
+    'register-password',
+    'register-confirm',
+    'register-error',
+    'register-submit',
+    'register-pending',
+    'register-pending-login',
+  ]) {
+    assert.match(authSlice, new RegExp(`id="${id}"`), `auth markup should include #${id}`);
+  }
+  assert.match(authSlice, /id="first-admin-password"[^>]*type="password"/);
+  assert.match(authSlice, /id="first-admin-confirm"[^>]*type="password"/);
+  assert.match(authSlice, /id="register-password"[^>]*type="password"/);
+  assert.match(authSlice, /id="register-confirm"[^>]*type="password"/);
+  assert.match(authSlice, /data-i18n="auth\.setupTitle"/);
+  assert.match(authSlice, /data-i18n="auth\.registerTitle"/);
+  assert.match(authSlice, /data-i18n="auth\.pendingBody"/);
+  assert.match(authSlice, /class="login-lang-row"/, 'language selector is in the auth view');
+  // Ordinary auth shows no terminal instructions, token/session jargon, or technical tagline.
+  assert.doesNotMatch(authSlice, /npm run|bootstrap-admin/i);
+  assert.doesNotMatch(authSlice, /HttpOnly|session cookie|board token|看板令牌/i);
+  assert.doesNotMatch(authSlice, /hash\/diff|durable workbench|explicit mail/i);
+  // Header language switch is last/top-right in the authenticated app shell.
+  const topbarStart = html.indexOf('class="topbar-actions"');
+  const topbarActions = html.slice(topbarStart, html.indexOf('</header>', topbarStart));
+  const logoutIndex = topbarActions.indexOf('id="logout-button"');
+  const langIndex = topbarActions.indexOf('class="lang-switch topbar-lang"');
+  assert.ok(logoutIndex >= 0 && langIndex > logoutIndex, 'header language switch should sit at the top-right edge');
+  // Visible auth copy in both languages carries no token/session/terminal jargon.
+  for (const locale of ['en', 'zh']) {
+    for (const key of stringKeys(locale)) {
+      if (!key.startsWith('login.') && !key.startsWith('auth.')) continue;
+      const value = t(locale, key);
+      assert.doesNotMatch(value, /token|session|cookie|npm run|bootstrap/i, `${locale} ${key} value`);
+      assert.doesNotMatch(value, /令牌|会话|Cookie|命令行/i, `${locale} ${key} value`);
+    }
+    for (const key of [
+      'auth.setupTitle',
+      'auth.setupSubtitle',
+      'auth.setupSubmit',
+      'auth.remoteTitle',
+      'auth.loginTab',
+      'auth.registerTab',
+      'auth.registerTitle',
+      'auth.registerSubtitle',
+      'auth.registerSubmit',
+      'auth.pendingTitle',
+      'auth.pendingBody',
+      'auth.backToLogin',
+      'auth.confirmLabel',
+      'auth.passwordMismatch',
+      'auth.usernameTaken',
+      'members.statusPending',
+      'members.statusRejected',
+      'members.approve',
+      'members.reject',
+      'members.pendingBadge',
+      'members.approvedToast',
+      'members.rejectedToast',
+    ]) {
+      assert.ok(stringKeys(locale).includes(key), `${locale} should define ${key}`);
+    }
+  }
+  assert.notEqual(t('en', 'auth.setupTitle'), t('zh', 'auth.setupTitle'));
+  assert.notEqual(t('en', 'auth.registerTab'), t('zh', 'auth.registerTab'));
+  assert.notEqual(t('en', 'members.approve'), t('zh', 'members.approve'));
+});
+
+test('auth onboarding handlers wire web bootstrap, pending registration, and Members approval/rejection', async () => {
+  const app = await readRepoFile('public/app.js');
+  assert.match(app, /\/api\/auth\/bootstrap/);
+  assert.match(app, /POST', '\/api\/auth\/register'/);
+  assert.match(app, /\/api\/auth\/session/);
+  assert.match(app, /canBootstrapAdmin/);
+  assert.match(app, /function showLogin\(message = ''\)/);
+  assert.match(app, /first-admin-form/);
+  assert.match(app, /first-admin-confirm/);
+  assert.match(app, /password !== confirmation/);
+  assert.match(app, /auth\.passwordMismatch/);
+  assert.match(app, /showRegisterPending\(\)/);
+  assert.match(app, /register-pending/);
+  assert.match(app, /members\.approve/);
+  assert.match(app, /members\.reject/);
+  assert.match(app, /members\.pendingBadge/);
+  assert.match(app, /\/api\/members\/\$\{encodeURIComponent\(member\.id\)\}\/\$\{action\}/);
+
+  // Self-registration never signs in; it only shows the pending state.
+  const bindStart = app.indexOf('function bindStaticEvents()');
+  const registerStart = app.indexOf("document.getElementById('register-form')", bindStart);
+  const registerSlice = app.slice(
+    registerStart,
+    app.indexOf("document.getElementById('auth-tab-login')", registerStart),
+  );
+  assert.match(registerSlice, /POST', '\/api\/auth\/register'/);
+  assert.match(registerSlice, /suppressAuthRedirect: true/);
+  assert.match(registerSlice, /sessionHeader: false/);
+  assert.match(registerSlice, /showRegisterPending\(\)/);
+  assert.doesNotMatch(registerSlice, /applyAuthSuccess|enterApp/);
+  assert.match(registerSlice, /auth\.usernameTaken/);
+});
+
+test('renderAuthPanels: first-run shows create-admin, remote shows server fallback, existing admin toggles Login/Register', async () => {
+  const source = await readRepoFile('public/app.js');
+  const start = source.indexOf('function renderAuthPanels()');
+  const end = source.indexOf('\nfunction setAuthMode', start);
+  assert.ok(start >= 0 && end > start, 'could not slice renderAuthPanels');
+  const nodes = [
+    mockNode('first-admin-panel'),
+    mockNode('remote-setup-panel'),
+    mockNode('login-panel'),
+    mockNode('register-panel'),
+    mockNode('auth-tabs'),
+    mockNode('auth-tab-login'),
+    mockNode('auth-tab-register'),
+    mockNode('register-form'),
+    mockNode('register-pending'),
+  ];
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const state = {
+    onboarding: { hasAdmin: false, canBootstrapAdmin: true },
+    authMode: 'login',
+    registerPending: false,
+  };
+  const ui = runInNewContext([source.slice(start, end), '({ renderAuthPanels })'].join('\n'), {
+    state,
+    document: mockDocument(nodes, [], []),
+  });
+
+  ui.renderAuthPanels();
+  assert.equal(byId.get('first-admin-panel').hidden, false);
+  assert.equal(byId.get('remote-setup-panel').hidden, true);
+  assert.equal(byId.get('login-panel').hidden, true);
+  assert.equal(byId.get('register-panel').hidden, true);
+  assert.equal(byId.get('auth-tabs').hidden, true);
+
+  state.onboarding = { hasAdmin: false, canBootstrapAdmin: false };
+  ui.renderAuthPanels();
+  assert.equal(byId.get('first-admin-panel').hidden, true);
+  assert.equal(byId.get('remote-setup-panel').hidden, false);
+
+  state.onboarding = { hasAdmin: true, canBootstrapAdmin: false };
+  ui.renderAuthPanels();
+  assert.equal(byId.get('first-admin-panel').hidden, true);
+  assert.equal(byId.get('remote-setup-panel').hidden, true);
+  assert.equal(byId.get('auth-tabs').hidden, false);
+  assert.equal(byId.get('login-panel').hidden, false);
+  assert.equal(byId.get('register-panel').hidden, true);
+  assert.equal(byId.get('auth-tab-login').classList.contains('is-active'), true);
+  assert.equal(byId.get('auth-tab-login').getAttribute('aria-selected'), 'true');
+
+  state.authMode = 'register';
+  ui.renderAuthPanels();
+  assert.equal(byId.get('login-panel').hidden, true);
+  assert.equal(byId.get('register-panel').hidden, false);
+  assert.equal(byId.get('auth-tab-register').classList.contains('is-active'), true);
+  assert.equal(byId.get('auth-tab-register').getAttribute('aria-selected'), 'true');
+  assert.equal(byId.get('register-form').hidden, false);
+  assert.equal(byId.get('register-pending').hidden, true);
+
+  state.registerPending = true;
+  ui.renderAuthPanels();
+  assert.equal(byId.get('register-form').hidden, true);
+  assert.equal(byId.get('register-pending').hidden, false);
+});

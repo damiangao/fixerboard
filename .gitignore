@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Fixerboard / Node
+node_modules/
+.fixerboard/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+coverage/

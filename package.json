@@ -1,0 +1,31 @@
+{
+  "name": "fixerboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Durable multi-agent task board with explicit mail and hash/diff context sync",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "mcp": "node src/mcp-server.ts",
+    "check": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 tests/*.test.ts tests/ui-pagination.test.mjs tests/ui-i18n.test.mjs tests/ui-chat.test.mjs tests/ui-auth.test.mjs",
+    "bootstrap-admin": "node scripts/bootstrap-admin.mjs",
+    "token": "node scripts/show-admin-token.mjs",
+    "install-skill": "node scripts/install-skill.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "diff": "^9.0.0",
+    "qrcode": "^1.5.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/qrcode": "^1.5.6",
+    "typescript": "^5.9.3"
+  }
+}
