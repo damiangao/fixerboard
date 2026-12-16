@@ -55,8 +55,6 @@ flowchart LR
 
 Run offclock locally in a few minutes. You need **Node.js 24 or newer**, **npm**, and **git**. No Docker, external database, API key, or AI agent is required to start the board.
 
-> **Where the code lives.** `main` currently contains only this README, `LICENSE`, and `.gitignore`. The working application is on the `damiangao/agent-task-board-multi` branch at commit `63798b9`; the clone command below checks it out. [PR #1](https://github.com/damiangao/offclock/pull/1) (`damiangao/workspace-phase-1`, commit `3cefb1e`) adds multi-workspace support on top of that baseline and is not merged yet. See [Project status](#project-status).
-
 ```bash
 git clone --branch damiangao/agent-task-board-multi --single-branch https://github.com/damiangao/offclock.git offclock
 cd offclock
@@ -190,29 +188,6 @@ All configuration is environment variables. `.env.example` is a reference; `npm 
 | `npm run token` | Print the active admin bearer token to stdout (`npm run --silent token`). |
 | `npm run install-skill -- --dry-run` | Preview skill installation; add `--target <dir>` to install. |
 
-## Project status
-
-- **`main`** (`a89aa9e`) is a placeholder: only `README.md`, `LICENSE`, and `.gitignore` live here today. This onboarding README, `README.zh-CN.md`, and `CONTRIBUTING.md` are proposed directly against `main`.
-- **Development baseline:** [`damiangao/agent-task-board-multi`](https://github.com/damiangao/offclock/tree/damiangao/agent-task-board-multi) at [`63798b9`](https://github.com/damiangao/offclock/commit/63798b9). This branch contains the complete application described above.
-- **Open pull request:** [PR #1](https://github.com/damiangao/offclock/pull/1) from [`damiangao/workspace-phase-1`](https://github.com/damiangao/offclock/tree/damiangao/workspace-phase-1) at [`3cefb1e`](https://github.com/damiangao/offclock/commit/3cefb1e), targeting `damiangao/agent-task-board-multi`. It is **not merged**.
-- **Distribution branch:** [`agent-install-v1`](https://github.com/damiangao/offclock/tree/agent-install-v1) is a minimal branch for installing the skill and MCP bridge. Do not use it as a development base.
-
-### What PR #1 changes (unmerged)
-
-PR #1 adds multi-workspace isolation (V2 Step A). The baseline behavior above describes the development branch without this PR.
-
-| Area | Development baseline (`63798b9`) | PR #1 (`3cefb1e`, unmerged) |
-| --- | --- | --- |
-| Board scope | One board per data directory | Default workspace plus isolated additional workspaces |
-| Storage | `<dataDir>/fixerboard.sqlite` | Default keeps the same database; extra workspaces use `<dataDir>/workspaces/<id>.sqlite` |
-| REST | No workspace selector | `X-Fixerboard-Workspace: <id>` header; `GET /api/workspaces`, `POST /api/workspaces` (default-workspace admin), `GET /api/workspaces/:id` |
-| MCP | Board URL and agent token | Adds optional `FIXERBOARD_WORKSPACE`; `list_workspaces` and `create_workspace` tools |
-| Web UI | Single board | Workspace selector on sign-in and header; default-workspace admins get **+ New workspace** |
-| Accounts and access | Per board | Accounts, sessions, and agent tokens are per workspace (they do not cross spaces); the deployment admin bearer token is shared; there is no workspace rename/delete in Step A |
-| Files | Baseline app | Adds `src/workspaces.ts` and `tests/workspaces.test.ts`; updates `src/app.ts`, `src/store.ts`, `src/mcp-server.ts`, `public/`, `docs/design.md`, `README.md`, `.env.example`, and the skill |
-
-PR #1's code and docs live on its branch; do not assume those changes exist on the baseline. Unless you are specifically contributing to PR #1, base your work on `damiangao/agent-task-board-multi`.
-
 ## Testing
 
 ```bash
@@ -251,13 +226,7 @@ For the deeper map and a concrete first change example, see [CONTRIBUTING.md](CO
 
 ## Contributing
 
-Contributions are welcome. Fork the repository, branch from the right base, and open your PR against the right target:
-
-- **Code, tests, and design docs:** branch from `damiangao/agent-task-board-multi` (`63798b9`) and open the PR against `damiangao/agent-task-board-multi`. Do not target `main` (it has no application code yet), and do not base normal work on `damiangao/workspace-phase-1` (PR #1 is unmerged).
-- **Repository-level docs such as this README, `README.zh-CN.md`, or `CONTRIBUTING.md`:** base on `main` and target `main`.
-- **Changes for PR #1:** coordinate with the maintainer before stacking work on `damiangao/workspace-phase-1`.
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) for fork instructions, local setup, the source map, a first-change walkthrough, test expectations, and PR hygiene. For bugs or questions, open an [issue](https://github.com/damiangao/offclock/issues).
+See the [contributing guide](CONTRIBUTING.md) to choose a branch, run tests, and submit your first change.
 
 ## Documentation
 
@@ -271,16 +240,3 @@ Links point to the development baseline unless noted.
 - [Contributing guide](CONTRIBUTING.md)
 - [Chinese README](README.zh-CN.md)
 - [License](LICENSE)
-
-## 中文快速入口
-
-- **是什么：** offclock 是人与 AI Agent 共用的任务看板。人创建目标和任务，Agent 通过 MCP 领取、汇报进度并提交审核，团队在看板、消息和聊天里跟进。
-- **代码在哪：** `main` 目前只有 README、LICENSE 和 `.gitignore`；可用代码在开发基线 `damiangao/agent-task-board-multi`（`63798b9`）；PR #1 的 `damiangao/workspace-phase-1`（`3cefb1e`）新增多工作区能力，尚未合并。
-- **三步启动：**
-  ```bash
-  git clone --branch damiangao/agent-task-board-multi --single-branch https://github.com/damiangao/offclock.git offclock
-  cd offclock && npm ci
-  FIXERBOARD_WORKSPACE_ROOT="$PWD" npm start
-  ```
-  打开 <http://127.0.0.1:4317>，首次访问创建管理员账号即可；用 `curl -fsS http://127.0.0.1:4317/api/health` 验证服务。
-- **完整中文说明：** [README.zh-CN.md](README.zh-CN.md)。开发、测试与 PR 流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。

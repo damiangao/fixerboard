@@ -55,8 +55,6 @@ flowchart LR
 
 几分钟内即可在本地跑起 offclock。只需要 **Node.js 24 或更高版本**、**npm** 和 **git**；不需要 Docker、外部数据库、API Key 或 AI Agent 才能启动看板。
 
-> **代码在哪里。** `main` 目前只有本 README、`LICENSE` 和 `.gitignore`。可用的完整应用在 `damiangao/agent-task-board-multi` 分支的 `63798b9` 提交上，下面的 clone 命令会直接检出该分支。[PR #1](https://github.com/damiangao/offclock/pull/1)（`damiangao/workspace-phase-1`，提交 `3cefb1e`）在该基线上增加多工作区能力，目前尚未合并。详见[项目状态与分支](#项目状态与分支)。
-
 ```bash
 git clone --branch damiangao/agent-task-board-multi --single-branch https://github.com/damiangao/offclock.git offclock
 cd offclock
@@ -190,29 +188,6 @@ npm start
 | `npm run token` | 将当前管理员 Bearer Token 输出到 stdout（`npm run --silent token`）。 |
 | `npm run install-skill -- --dry-run` | 预览 Skill 安装；加上 `--target <dir>` 才实际复制。 |
 
-## 项目状态与分支
-
-- **`main`**（`a89aa9e`）目前是占位：只有 `README.md`、`LICENSE` 和 `.gitignore`。本入门 README、`README.zh-CN.md` 和 `CONTRIBUTING.md` 直接向 `main` 提 PR。
-- **开发基线：** [`damiangao/agent-task-board-multi`](https://github.com/damiangao/offclock/tree/damiangao/agent-task-board-multi)，提交 [`63798b9`](https://github.com/damiangao/offclock/commit/63798b9)。上面介绍的完整应用都在这个分支上。
-- **未合并的 PR：** [PR #1](https://github.com/damiangao/offclock/pull/1) 来自 [`damiangao/workspace-phase-1`](https://github.com/damiangao/offclock/tree/damiangao/workspace-phase-1)（提交 [`3cefb1e`](https://github.com/damiangao/offclock/commit/3cefb1e)），目标是 `damiangao/agent-task-board-multi`，目前尚未合并。
-- **安装分发分支：** [`agent-install-v1`](https://github.com/damiangao/offclock/tree/agent-install-v1) 是用于安装 Skill 和 MCP 桥接的最小分支，不是开发基线。
-
-### PR #1 改了什么（尚未合并）
-
-PR #1 增加多工作区隔离（V2 Step A）。本 README 之前描述的是未包含该 PR 的开发基线行为。
-
-| 方面 | 开发基线（`63798b9`） | PR #1（`3cefb1e`，未合并） |
-| --- | --- | --- |
-| 看板范围 | 每个数据目录一个看板 | 默认工作区加任意多个隔离工作区 |
-| 存储 | `<dataDir>/fixerboard.sqlite` | 默认工作区保持原数据库；其他工作区使用 `<dataDir>/workspaces/<id>.sqlite` |
-| REST | 没有工作区选择 | `X-Fixerboard-Workspace: <id>` 请求头；`GET /api/workspaces`、`POST /api/workspaces`（默认工作区管理员）、`GET /api/workspaces/:id` |
-| MCP | 看板 URL 和 Agent Token | 增加可选的 `FIXERBOARD_WORKSPACE`，以及 `list_workspaces`、`create_workspace` 工具 |
-| Web 界面 | 单个看板 | 登录页和顶栏增加工作区选择器；默认工作区管理员可用 **+ New workspace** |
-| 账号与权限 | 按看板隔离 | 账号、会话和 Agent Token 按工作区隔离，不能跨区使用；部署级管理员 Bearer Token 共享；Step A 工作区不支持重命名或删除 |
-| 文件变化 | 基线应用 | 新增 `src/workspaces.ts`、`tests/workspaces.test.ts`；修改 `src/app.ts`、`src/store.ts`、`src/mcp-server.ts`、`public/`、`docs/design.md`、`README.md`、`.env.example` 和 Skill |
-
-PR #1 的代码和文档只存在于它的分支上，不要假设开发基线已包含这些能力。除非明确要参与 PR #1，否则请基于 `damiangao/agent-task-board-multi` 开发。
-
 ## 测试
 
 ```bash
@@ -251,13 +226,7 @@ npm test
 
 ## 参与贡献
 
-欢迎贡献。请先 Fork，从正确的基线切分支，并向正确的目标提 PR：
-
-- **代码、测试和设计文档：** 从 `damiangao/agent-task-board-multi`（`63798b9`）切分支，PR 的 base 也选 `damiangao/agent-task-board-multi`。不要提向 `main`（目前没有应用代码），也不要把日常工作基于 `damiangao/workspace-phase-1`（PR #1 尚未合并）。
-- **仓库级文档（如本 README、`README.zh-CN.md` 或 `CONTRIBUTING.md`）：** 基于 `main` 切分支，并向 `main` 提 PR。
-- **针对 PR #1 的改动：** 先与维护者沟通，再在 `damiangao/workspace-phase-1` 上叠加工作。
-
-Fork 步骤、本地初始化、源码地图、首个改动示例、测试要求和 PR 规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。发现 bug 或有疑问请开 [Issue](https://github.com/damiangao/offclock/issues)。
+请参阅[贡献指南](CONTRIBUTING.md)，了解如何选择开发分支、运行测试和提交第一个改动。
 
 ## 相关文档
 

@@ -6,18 +6,7 @@ New to the project? Start with [README.md](README.md) or [README.zh-CN.md](READM
 
 ## Where the code lives
 
-The repository is in transition, so use the right branch before you start:
-
-| Ref | Commit | What it is | Use it for |
-| --- | --- | --- | --- |
-| `main` | [`a89aa9e`](https://github.com/damiangao/offclock/commit/a89aa9e) | Placeholder: only `README.md`, `LICENSE`, and `.gitignore` | Repository-level docs such as README, `README.zh-CN.md`, and `CONTRIBUTING.md` |
-| `damiangao/agent-task-board-multi` | [`63798b9`](https://github.com/damiangao/offclock/commit/63798b9) | Complete development baseline: UI, REST API, MCP bridge, accounts, mail, chat, context sync, offclock, WeChat bridge | **Default base for code, tests, and design docs** |
-| `damiangao/workspace-phase-1` | [`3cefb1e`](https://github.com/damiangao/offclock/commit/3cefb1e) | Head of open, unmerged [PR #1](https://github.com/damiangao/offclock/pull/1), which adds multi-workspace isolation (V2 Step A); PR #1 targets `damiangao/agent-task-board-multi` | Only changes specifically for PR #1, after coordinating with the maintainer |
-| `agent-install-v1` | distribution branch | Minimal branch for installing the skill and MCP bridge | Not a development base |
-
-`main` does not have application code yet. Code pull requests must target `damiangao/agent-task-board-multi`, not `main` and not the unmerged `damiangao/workspace-phase-1` branch. The onboarding README, Chinese README, and this guide are repository-level documentation and are proposed against `main`.
-
-For full details of what PR #1 changes, see [README: Project status](README.md#project-status) (or [README.zh-CN.md](README.zh-CN.md)).
+Use `damiangao/agent-task-board-multi` for application code, tests, and design docs. Use `main` for the repository homepages and this guide.
 
 ## Fork and pull request workflow
 
@@ -58,7 +47,6 @@ For full details of what PR #1 changes, see [README: Project status](README.md#p
 
    - Code, tests, design docs: base `damiangao/agent-task-board-multi`; compare `<your-username>:feat/short-description`.
    - Repository-level docs: base `main`; compare `<your-username>:docs/short-description`.
-   - PR #1 follow-up: contact the maintainer first; do not assume your change belongs on the unmerged branch.
 
 GitHub may default a new PR's base to `main`. Change it before submitting. A PR description should cover what changed and why, how it was tested (commands and manual checks), any migration or compatibility notes, and known gaps. Do not commit `.fixerboard/`, `node_modules/`, generated tokens, `.env`, or machine-specific absolute paths. There is no PR template yet; a concise, factual description is enough.
 
@@ -199,7 +187,6 @@ The baseline source tree is small on purpose:
 | `docs/design.md`, `docs/references.md`, `AGENT_INSTALL.md` | Full design/API/security/limits reference, reference projects, canonical install workflow. | Update design docs with behavior, schema, API, MCP, config changes. |
 | `package.json`, `tsconfig.json`, `.env.example`, `.gitignore`, `LICENSE` | Scripts/dependencies, compiler options, environment reference, ignore rules, MIT license. | Avoid new dependencies unless clearly needed; keep docs and examples in sync. |
 
-**Unmerged PR #1 only:** `damiangao/workspace-phase-1` adds `src/workspaces.ts`, `tests/workspaces.test.ts`, and workspace changes in `src/app.ts`, `src/store.ts`, `src/mcp-server.ts`, `public/`, `docs/design.md`, `README.md`, `.env.example`, and the skill. Those files and behaviors are not on the development baseline; do not reference them from baseline work.
 
 ### Conventions and invariants
 
@@ -256,7 +243,7 @@ Here is a small, concrete change to practice the full loop from baseline branch 
      git diff --check
      ```
 
-7. **Open the pull request.** Commit the focused change, push the feature branch to your fork, and open the PR against `damiangao/agent-task-board-multi` (not `main`, not `damiangao/workspace-phase-1`). In the description, state that the filter applies to the REST route (and MCP if included), list the commands you ran, and note any follow-up (for example, adding the filter to the browser UI is a separate change).
+7. **Open the pull request.** Commit the focused change, push the feature branch to your fork, and open the PR against `damiangao/agent-task-board-multi`. In the description, state that the filter applies to the REST route (and MCP if included), list the commands you ran, and note any follow-up (for example, adding the filter to the browser UI is a separate change).
 
 If a change starts to touch schema migrations, auth semantics, context path safety, WeChat protocol, or multiple surfaces at once, open an issue or discussion first so scope and compatibility can be agreed before implementation.
 
