@@ -5,8 +5,6 @@
 // even when it happens to match a UI string.
 
 export const LOCALE_STORAGE_KEY = 'offclock_locale';
-// Legacy key from before the rename; read as a fallback only.
-export const LEGACY_LOCALE_STORAGE_KEY = 'fixerboard_locale';
 export const SUPPORTED_LOCALES = ['en', 'zh'];
 
 // Language codes are matched by primary subtag: any "zh-…" browser or stored

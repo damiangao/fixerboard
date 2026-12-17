@@ -15,7 +15,6 @@ import {
   mergeChatHistory,
 } from '/chat-state.js';
 import {
-  LEGACY_LOCALE_STORAGE_KEY,
   LOCALE_STORAGE_KEY,
   formatDateTime,
   formatDuration as formatDurationForLocale,
@@ -44,7 +43,7 @@ const PRIORITY_WEIGHT = { high: 0, normal: 1, low: 2 };
 
 function readStoredLocale() {
   try {
-    return localStorage.getItem(LOCALE_STORAGE_KEY) ?? localStorage.getItem(LEGACY_LOCALE_STORAGE_KEY);
+    return localStorage.getItem(LOCALE_STORAGE_KEY);
   } catch {
     return null;
   }

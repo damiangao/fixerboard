@@ -13,8 +13,7 @@ function sha256Hex(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-// The OFFCLOCK_* name wins; the earlier FIXERBOARD_* name still works.
-const envToken = process.env.OFFCLOCK_ADMIN_TOKEN || process.env.FIXERBOARD_ADMIN_TOKEN;
+const envToken = process.env.OFFCLOCK_ADMIN_TOKEN;
 if (envToken !== undefined && envToken !== '') {
   if (envToken.length < MIN_LENGTH || envToken.length > MAX_LENGTH) {
     console.error(
@@ -26,9 +25,7 @@ if (envToken !== undefined && envToken !== '') {
   process.exit(0);
 }
 
-// Shared with the server: OFFCLOCK_* wins, legacy names and an
-// existing ./.fixerboard board keep working, ambiguity is an error.
-// The database is opened at its existing path, never renamed.
+// Shared with the server: OFFCLOCK_DATA_DIR, else ./.offclock.
 let dataDir;
 let dbFile;
 try {

@@ -22,20 +22,12 @@ interface BridgeConfig {
   baseUrl: string;
 }
 
-/** OFFCLOCK_* wins; the earlier FIXERBOARD_* name still works. */
-function bridgeEnvValue(env: NodeJS.ProcessEnv, next: string, legacy: string): string | undefined {
-  const value = env[next];
-  if (value !== undefined && value !== '') return value;
-  const fallback = env[legacy];
-  return fallback !== undefined && fallback !== '' ? fallback : value;
-}
-
 function loadBridgeConfig(env: NodeJS.ProcessEnv): BridgeConfig {
-  const token = bridgeEnvValue(env, 'OFFCLOCK_AGENT_TOKEN', 'FIXERBOARD_AGENT_TOKEN');
+  const token = env.OFFCLOCK_AGENT_TOKEN;
   if (!token || token.trim().length === 0) {
     throw new Error('OFFCLOCK_AGENT_TOKEN is required');
   }
-  const rawUrl = bridgeEnvValue(env, 'OFFCLOCK_BOARD_URL', 'FIXERBOARD_BOARD_URL')?.trim() || DEFAULT_BOARD_URL;
+  const rawUrl = env.OFFCLOCK_BOARD_URL?.trim() || DEFAULT_BOARD_URL;
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);

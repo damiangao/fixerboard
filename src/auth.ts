@@ -17,10 +17,6 @@ export const MAX_ADMIN_TOKEN_LENGTH = 512;
 
 export const SESSION_COOKIE_NAME = 'offclock_session';
 export const SESSION_HEADER_NAME = 'x-offclock-session';
-// Legacy names from before the rename. Servers still accept them on
-// read so existing sessions and clients keep working after upgrade.
-export const LEGACY_SESSION_COOKIE_NAME = 'fixerboard_session';
-export const LEGACY_SESSION_HEADER_NAME = 'x-fixerboard-session';
 export const SESSION_TOKEN_PREFIX = 'offclock_session_';
 export const SESSION_REMEMBER_DAYS = 30;
 export const SESSION_REMEMBER_MS = SESSION_REMEMBER_DAYS * 24 * 60 * 60 * 1000;
@@ -208,19 +204,6 @@ export function serializeSessionCookie(
     parts.push(`Expires=${new Date(options.expiresAt).toUTCString()}`);
   }
   if (options.secure) parts.push('Secure');
-  return parts.join('; ');
-}
-
-export function serializeClearLegacySessionCookie(secure: boolean): string {
-  const parts = [
-    `${LEGACY_SESSION_COOKIE_NAME}=`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Strict',
-    'Max-Age=0',
-    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
-  ];
-  if (secure) parts.push('Secure');
   return parts.join('; ');
 }
 

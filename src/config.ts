@@ -12,68 +12,12 @@ export const MIN_LEASE_SECONDS = 5;
 export const MAX_LEASE_SECONDS = 3600;
 export const LONG_POLL_MAX_SECONDS = 25;
 export const DEFAULT_DATA_DIR_NAME = '.offclock';
-export const LEGACY_DATA_DIR_NAME = '.fixerboard';
 
-/**
- * Read an OFFCLOCK_* setting with backward compatibility for the
- * earlier FIXERBOARD_* name. The new OFFCLOCK_* value wins when it is
- * set and non-empty; otherwise the legacy value is used so existing
- * deployments keep working unchanged after upgrading.
- */
-export function envValue(
-  env: NodeJS.ProcessEnv,
-  newName: 'OFFCLOCK_HOST' | 'OFFCLOCK_PORT' | 'OFFCLOCK_DATA_DIR' | 'OFFCLOCK_ADMIN_TOKEN' | 'OFFCLOCK_WORKSPACE_ROOT' | 'OFFCLOCK_CONTEXT_MAX_BYTES' | 'OFFCLOCK_LEASE_SECONDS_DEFAULT' | 'OFFCLOCK_ALLOW_REMOTE',
-  legacyName: 'FIXERBOARD_HOST' | 'FIXERBOARD_PORT' | 'FIXERBOARD_DATA_DIR' | 'FIXERBOARD_ADMIN_TOKEN' | 'FIXERBOARD_WORKSPACE_ROOT' | 'FIXERBOARD_CONTEXT_MAX_BYTES' | 'FIXERBOARD_LEASE_SECONDS_DEFAULT' | 'FIXERBOARD_ALLOW_REMOTE',
-): string | undefined {
-  // Whitespace-only values count as unset so every consumer shares the
-  // same fallback behaviour for path-style settings.
-  const next = env[newName];
-  if (next !== undefined && next.trim() !== '') return next;
-  const legacy = env[legacyName];
-  if (legacy !== undefined && legacy.trim() !== '') return legacy;
-  return next;
-}
-
-function dirHasDatabase(dir: string): boolean {
-  return existsSync(path.join(dir, 'offclock.sqlite')) || existsSync(path.join(dir, 'fixerboard.sqlite'));
-}
-
-/**
- * Resolve the data directory from the environment. An explicit
- * OFFCLOCK_DATA_DIR (or legacy FIXERBOARD_DATA_DIR) always wins. With
- * no explicit directory, whichever of ./.offclock and ./.fixerboard
- * actually holds a database is used, so an empty new directory never
- * masks an existing board. Two directories each holding a database
- * are ambiguous and are refused with guidance.
- */
+/** Resolve the data directory: explicit OFFCLOCK_DATA_DIR, else ./.offclock. */
 export function resolveDataDir(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
-  const explicit = envValue(env, 'OFFCLOCK_DATA_DIR', 'FIXERBOARD_DATA_DIR')?.trim();
+  const explicit = env.OFFCLOCK_DATA_DIR?.trim();
   if (explicit) return path.resolve(explicit);
-  return defaultDataDir(cwd);
-}
-
-/**
- * Default data directory. A fresh install uses ./.offclock, but an
- * existing ./.fixerboard directory is kept as-is so an upgrade does
- * not start with an empty board.
- */
-export function defaultDataDir(cwd: string = process.cwd()): string {
-  const nextDir = path.join(cwd, DEFAULT_DATA_DIR_NAME);
-  const legacyDir = path.join(cwd, LEGACY_DATA_DIR_NAME);
-  const nextHasDb = dirHasDatabase(nextDir);
-  const legacyHasDb = dirHasDatabase(legacyDir);
-  if (nextHasDb && legacyHasDb) {
-    throw new Error(
-      `Both ${nextDir} and ${legacyDir} contain a database. Stop the server, back up both directories, ` +
-        `keep the one you want, and remove or rename the other one (or set OFFCLOCK_DATA_DIR explicitly) ` +
-        `before starting again.`,
-    );
-  }
-  if (legacyHasDb) return legacyDir;
-  if (nextHasDb) return nextDir;
-  if (existsSync(nextDir)) return nextDir;
-  if (existsSync(legacyDir)) return legacyDir;
-  return nextDir;
+  return path.join(cwd, DEFAULT_DATA_DIR_NAME);
 }
 
 export interface BoardConfig {
@@ -175,31 +119,31 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BoardConfig {
     // Keep fallback version.
   }
 
-  const host = (envValue(env, 'OFFCLOCK_HOST', 'FIXERBOARD_HOST') ?? DEFAULT_HOST).trim() || DEFAULT_HOST;
-  if (!isLoopbackHost(host) && envValue(env, 'OFFCLOCK_ALLOW_REMOTE', 'FIXERBOARD_ALLOW_REMOTE') !== '1') {
+  const host = (env.OFFCLOCK_HOST ?? DEFAULT_HOST).trim() || DEFAULT_HOST;
+  if (!isLoopbackHost(host) && env.OFFCLOCK_ALLOW_REMOTE !== '1') {
     throw new Error(
       'OFFCLOCK_HOST is not a loopback address. Set OFFCLOCK_ALLOW_REMOTE=1 explicitly if you intend to expose the board (bearer tokens, no TLS built in).',
     );
   }
 
-  const port = parseBoundedInt(envValue(env, 'OFFCLOCK_PORT', 'FIXERBOARD_PORT'), DEFAULT_PORT, 0, 65535, 'OFFCLOCK_PORT');
+  const port = parseBoundedInt(env.OFFCLOCK_PORT, DEFAULT_PORT, 0, 65535, 'OFFCLOCK_PORT');
   const dataDir = resolveDataDir(env);
   const contextMaxBytes = parseBoundedInt(
-    envValue(env, 'OFFCLOCK_CONTEXT_MAX_BYTES', 'FIXERBOARD_CONTEXT_MAX_BYTES'),
+    env.OFFCLOCK_CONTEXT_MAX_BYTES,
     DEFAULT_CONTEXT_MAX_BYTES,
     MIN_CONTEXT_MAX_BYTES,
     MAX_CONTEXT_MAX_BYTES,
     'OFFCLOCK_CONTEXT_MAX_BYTES',
   );
   const defaultLeaseSeconds = parseBoundedInt(
-    envValue(env, 'OFFCLOCK_LEASE_SECONDS_DEFAULT', 'FIXERBOARD_LEASE_SECONDS_DEFAULT'),
+    env.OFFCLOCK_LEASE_SECONDS_DEFAULT,
     DEFAULT_LEASE_SECONDS,
     MIN_LEASE_SECONDS,
     MAX_LEASE_SECONDS,
     'OFFCLOCK_LEASE_SECONDS_DEFAULT',
   );
-  const workspaceRoot = resolveWorkspaceRoot(envValue(env, 'OFFCLOCK_WORKSPACE_ROOT', 'FIXERBOARD_WORKSPACE_ROOT'));
-  const adminTokenRaw = envValue(env, 'OFFCLOCK_ADMIN_TOKEN', 'FIXERBOARD_ADMIN_TOKEN');
+  const workspaceRoot = resolveWorkspaceRoot(env.OFFCLOCK_WORKSPACE_ROOT);
+  const adminTokenRaw = env.OFFCLOCK_ADMIN_TOKEN;
   if (adminTokenRaw !== undefined && adminTokenRaw.length > 0) {
     if (adminTokenRaw.length < 16 || adminTokenRaw.length > 512) {
       throw new Error('OFFCLOCK_ADMIN_TOKEN must be between 16 and 512 characters');

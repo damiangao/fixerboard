@@ -13,7 +13,6 @@ const BLOCKED_SEGMENTS = new Set([
   '.git',
   'node_modules',
   '.offclock',
-  '.fixerboard', // legacy data directory name from before the rename
   '.ssh',
   '.aws',
   '.gnupg',
