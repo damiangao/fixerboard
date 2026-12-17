@@ -6,38 +6,38 @@ import { fileURLToPath } from 'node:url';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, '..');
-const sourceDir = path.join(repoRoot, 'skills', 'fixerboard');
+const sourceDir = path.join(repoRoot, 'skills', 'offclock');
 
 function usage() {
-  return `Fixerboard skill installer
+  return `offclock skill installer
 
 Usage:
   node scripts/install-skill.mjs [--dry-run] [--target <skill-destination-dir>] [--force]
 
 Behavior:
   - With no --target: prints instructions and exits without writing anything (safe dry run).
-  - With --target <dir>: copies the contents of skills/fixerboard/ into <dir>.
-    <dir> is the exact skill directory, e.g. ~/.claude/skills/fixerboard or
-    <your-harness-skills-dir>/fixerboard. Parent directories are created.
+  - With --target <dir>: copies the contents of skills/offclock/ into <dir>.
+    <dir> is the exact skill directory, e.g. ~/.claude/skills/offclock or
+    <your-harness-skills-dir>/offclock. Parent directories are created.
   - Refuses to overwrite an existing SKILL.md unless --force is passed.
   - Only writes inside --target. It never edits global agent/MCP configuration
     files and does not install tokens.
 
 Examples:
   node scripts/install-skill.mjs
-  node scripts/install-skill.mjs --dry-run --target ~/.claude/skills/fixerboard
-  node scripts/install-skill.mjs --target ~/.claude/skills/fixerboard
-  node scripts/install-skill.mjs --target ./my-harness/skills/fixerboard
+  node scripts/install-skill.mjs --dry-run --target ~/.claude/skills/offclock
+  node scripts/install-skill.mjs --target ~/.claude/skills/offclock
+  node scripts/install-skill.mjs --target ./my-harness/skills/offclock
 
 MCP server config (add to your harness manually; do not put tokens in URLs):
 {
   "mcpServers": {
-    "fixerboard": {
+    "offclock": {
       "command": "node",
       "args": ["${path.join(repoRoot, 'src', 'mcp-server.ts')}"],
       "env": {
-        "FIXERBOARD_BOARD_URL": "http://127.0.0.1:4317",
-        "FIXERBOARD_AGENT_TOKEN": "<AGENT_TOKEN_FROM_BOARD>"
+        "OFFCLOCK_BOARD_URL": "http://127.0.0.1:4317",
+        "OFFCLOCK_AGENT_TOKEN": "<AGENT_TOKEN_FROM_BOARD>"
       }
     }
   }
@@ -140,6 +140,6 @@ if (dryRun) {
 
 mkdirSync(targetDir, { recursive: true });
 cpSync(sourceDir, targetDir, { recursive: true, force: true });
-process.stdout.write(`Installed Fixerboard skill to ${targetDir}\n`);
+process.stdout.write(`Installed offclock skill to ${targetDir}\n`);
 for (const file of files) process.stdout.write(`  - ${file}\n`);
-process.stdout.write('Only the skill files were copied. MCP/agent config was not modified; add the Fixerboard MCP server config manually.\n');
+process.stdout.write('Only the skill files were copied. MCP/agent config was not modified; add the offclock MCP server config manually.\n');
