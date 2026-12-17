@@ -6,6 +6,7 @@ import {
   AccountService,
   ensureAdminToken,
   readCookie,
+  serializeClearLegacySessionCookie,
   serializeClearSessionCookie,
   serializeSessionCookie,
   LEGACY_SESSION_COOKIE_NAME,
@@ -378,7 +379,7 @@ export class OffclockApp {
     status: number,
     body: unknown,
     actor: Actor | null = null,
-    headers: Record<string, string> = {},
+    headers: Record<string, string | string[]> = {},
   ): void {
     if (res.writableEnded || res.destroyed) return;
     const payload = JSON.stringify(this.withInbox(actor, body));
@@ -539,7 +540,7 @@ export class OffclockApp {
           member: result.member,
         },
         null,
-        { 'Set-Cookie': cookie },
+        { 'Set-Cookie': [cookie, serializeClearLegacySessionCookie(this.requestIsSecure(req))] },
       );
       return;
     }
@@ -573,7 +574,7 @@ export class OffclockApp {
           session: result.session,
         },
         null,
-        { 'Set-Cookie': cookie },
+        { 'Set-Cookie': [cookie, serializeClearLegacySessionCookie(this.requestIsSecure(req))] },
       );
       return;
     }
@@ -581,27 +582,35 @@ export class OffclockApp {
     if (pathname === '/api/auth/logout') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       this.assertSameOrigin(req);
-      const cookieToken =
-      readCookie(req.headers.cookie, SESSION_COOKIE_NAME) ??
-      readCookie(req.headers.cookie, LEGACY_SESSION_COOKIE_NAME);
+      // Revoke every session cookie the browser still holds (new and
+      // legacy names) so a pre-rename session cannot resurface after
+      // logout when both cookies are present.
+      const cookieTokens = [
+        readCookie(req.headers.cookie, SESSION_COOKIE_NAME),
+        readCookie(req.headers.cookie, LEGACY_SESSION_COOKIE_NAME),
+      ].filter((token): token is string => token !== null && token !== '');
       let revoked = false;
-      if (cookieToken) {
+      for (const cookieToken of new Set(cookieTokens)) {
         const current = this.accounts.authenticateSession(cookieToken);
-        if (current) {
-          const rawHeader = req.headers[SESSION_HEADER_NAME] ?? req.headers[LEGACY_SESSION_HEADER_NAME];
-          const headerSessionId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-          if (headerSessionId !== undefined && headerSessionId !== '' && headerSessionId !== current.session.id) {
-            throw new HttpError(401, 'session_changed', 'Session changed in another tab; reload to continue');
-          }
-          revoked = this.accounts.logout(cookieToken);
+        if (!current) continue;
+        const rawHeader = req.headers[SESSION_HEADER_NAME] ?? req.headers[LEGACY_SESSION_HEADER_NAME];
+        const headerSessionId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+        if (headerSessionId !== undefined && headerSessionId !== '' && headerSessionId !== current.session.id) {
+          throw new HttpError(401, 'session_changed', 'Session changed in another tab; reload to continue');
         }
+        revoked = this.accounts.logout(cookieToken) || revoked;
       }
       this.sendJson(
         res,
         200,
         { ok: true, revoked },
         null,
-        { 'Set-Cookie': serializeClearSessionCookie(this.requestIsSecure(req)) },
+        {
+          'Set-Cookie': [
+            serializeClearSessionCookie(this.requestIsSecure(req)),
+            serializeClearLegacySessionCookie(this.requestIsSecure(req)),
+          ],
+        },
       );
       return;
     }

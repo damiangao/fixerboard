@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { resolveDataDir } from '../src/config.ts';
+import { resolveDbPath } from '../src/store.ts';
 
 const MIN_LENGTH = 16;
 const MAX_LENGTH = 512;
@@ -24,20 +26,19 @@ if (envToken !== undefined && envToken !== '') {
   process.exit(0);
 }
 
-const dataDir = path.resolve(
-  process.env.OFFCLOCK_DATA_DIR?.trim() ||
-    process.env.FIXERBOARD_DATA_DIR?.trim() ||
-    (existsSync(path.join(process.cwd(), '.offclock'))
-      ? path.join(process.cwd(), '.offclock')
-      : existsSync(path.join(process.cwd(), '.fixerboard'))
-        ? path.join(process.cwd(), '.fixerboard')
-        : path.join(process.cwd(), '.offclock')),
-);
+// Shared with the server: OFFCLOCK_* wins, legacy names and an
+// existing ./.fixerboard board keep working, ambiguity is an error.
+// The database is opened at its existing path, never renamed.
+let dataDir;
+let dbFile;
+try {
+  dataDir = resolveDataDir(process.env);
+  dbFile = resolveDbPath(dataDir);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
 const tokenFile = path.join(dataDir, 'admin-token');
-// Prefer the new database name; fall back to the pre-rename file.
-const dbFile = existsSync(path.join(dataDir, 'offclock.sqlite'))
-  ? path.join(dataDir, 'offclock.sqlite')
-  : path.join(dataDir, 'fixerboard.sqlite');
 
 if (!existsSync(tokenFile)) {
   console.error(

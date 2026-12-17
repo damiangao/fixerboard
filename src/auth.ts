@@ -211,6 +211,19 @@ export function serializeSessionCookie(
   return parts.join('; ');
 }
 
+export function serializeClearLegacySessionCookie(secure: boolean): string {
+  const parts = [
+    `${LEGACY_SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Strict',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+  ];
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
+}
+
 export function serializeClearSessionCookie(secure: boolean): string {
   const parts = [
     `${SESSION_COOKIE_NAME}=`,
