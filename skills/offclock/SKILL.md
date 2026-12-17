@@ -27,6 +27,8 @@ Add this entry to your harness's MCP client configuration (path and format depen
       "env": {
         "OFFCLOCK_BOARD_URL": "http://127.0.0.1:4317",
         "OFFCLOCK_AGENT_TOKEN": "<AGENT_TOKEN_FROM_BOARD>"
+        // Add "OFFCLOCK_WORKSPACE": "<workspace-id>" only for a token
+        // registered in a non-default board workspace.
       }
     }
   }

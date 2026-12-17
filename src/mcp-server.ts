@@ -20,7 +20,10 @@ function readVersion(): string {
 interface BridgeConfig {
   token: string;
   baseUrl: string;
+  workspace?: string;
 }
+
+const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 /** OFFCLOCK_* wins; the earlier FIXERBOARD_* name still works. */
 function bridgeEnvValue(env: NodeJS.ProcessEnv, next: string, legacy: string): string | undefined {
@@ -52,7 +55,18 @@ function loadBridgeConfig(env: NodeJS.ProcessEnv): BridgeConfig {
     throw new Error('OFFCLOCK_BOARD_URL must not contain query parameters or fragments');
   }
   const basePath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
-  return { token, baseUrl: `${parsed.origin}${basePath}` };
+  // Workspace targeting: when OFFCLOCK_WORKSPACE is set, every board
+  // request carries the workspace header; unset targets the default
+  // workspace. The earlier FIXERBOARD_WORKSPACE name still works.
+  const rawWorkspace = bridgeEnvValue(env, 'OFFCLOCK_WORKSPACE', 'FIXERBOARD_WORKSPACE')?.trim();
+  let workspace: string | undefined;
+  if (rawWorkspace) {
+    if (rawWorkspace.length > 64 || !WORKSPACE_ID_PATTERN.test(rawWorkspace)) {
+      throw new Error('OFFCLOCK_WORKSPACE must be 1-64 characters of [A-Za-z0-9_-]');
+    }
+    workspace = rawWorkspace;
+  }
+  return { token, baseUrl: `${parsed.origin}${basePath}`, workspace };
 }
 
 interface RawApiResult {
@@ -88,6 +102,7 @@ function createBridge(config: BridgeConfig): {
       Authorization: `Bearer ${config.token}`,
       Accept: 'application/json',
     };
+    if (config.workspace) headers['x-offclock-workspace'] = config.workspace;
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
     if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
     const controller = new AbortController();
