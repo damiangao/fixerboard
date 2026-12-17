@@ -60,7 +60,7 @@ interface ContextFixture {
 }
 
 function makeContextFixture(options: { maxBytes?: number; dataDirInsideRoot?: boolean; workspaceRoot?: string; afterStat?: (realPath: string) => void | Promise<void> } = {}): ContextFixture {
-  const baseDir = makeTempDir('fixerboard-context-');
+  const baseDir = makeTempDir('offclock-context-');
   const root = options.workspaceRoot ?? path.join(baseDir, 'workspace');
   mkdirSync(root, { recursive: true });
   const dataDir = options.dataDirInsideRoot ? path.join(root, 'board-data') : path.join(baseDir, 'data');
@@ -435,7 +435,7 @@ test('context reads through EOF when a file grows between stat and read, never r
 });
 
 test('context path safety blocks traversal, secrets, escaping symlinks, data dirs, binaries, and oversize files', async (t) => {
-  const baseDir = makeTempDir('fixerboard-context-safe-');
+  const baseDir = makeTempDir('offclock-context-safe-');
   const root = path.join(baseDir, 'workspace');
   const outside = path.join(baseDir, 'outside');
   mkdirSync(root, { recursive: true });
@@ -544,12 +544,12 @@ test('context path safety blocks traversal, secrets, escaping symlinks, data dir
 });
 
 test('context data directory inside workspace root is denied and misconfiguration is rejected', async (t) => {
-  const baseDir = makeTempDir('fixerboard-context-datadir-');
+  const baseDir = makeTempDir('offclock-context-datadir-');
   const root = path.join(baseDir, 'workspace');
   mkdirSync(root, { recursive: true });
   const dataDir = path.join(root, 'board-data');
   mkdirSync(dataDir, { recursive: true });
-  writeFileSync(path.join(dataDir, 'admin-token'), 'fb_admin_supersecret\n');
+  writeFileSync(path.join(dataDir, 'admin-token'), 'offclock_admin_supersecret\n');
   write(dataDir, 'nested/notes.txt', 'private board data');
   const store = new BoardStore(dataDir);
   const board = new BoardService(store);
@@ -573,7 +573,7 @@ test('context data directory inside workspace root is denied and misconfiguratio
 });
 
 test('context disabled mode returns 503 for read/ack but still exposes empty state', async (t) => {
-  const baseDir = makeTempDir('fixerboard-context-disabled-');
+  const baseDir = makeTempDir('offclock-context-disabled-');
   const dataDir = path.join(baseDir, 'data');
   const store = new BoardStore(dataDir);
   ensureAdminToken(store, dataDir, TEST_ADMIN_TOKEN);

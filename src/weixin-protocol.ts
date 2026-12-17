@@ -101,8 +101,8 @@ export class WeixinProtocolClient {
     const hostVersion = sanitizeVersion(options.version);
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.baseInfo = {
-      channel_version: `${WEIXIN_PLUGIN_VERSION}/fixerboard-${hostVersion}`,
-      bot_agent: `Fixerboard/${hostVersion}`,
+      channel_version: `${WEIXIN_PLUGIN_VERSION}/offclock-${hostVersion}`,
+      bot_agent: `offclock/${hostVersion}`,
     };
     this.defaultTimeoutMs = options.timeoutMs ?? 15_000;
     this.defaultLongPollTimeoutMs = options.longPollTimeoutMs ?? 35_000;

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { AccountService } from '../src/auth.ts';
 import { BoardStore } from '../src/store.ts';
@@ -33,7 +34,7 @@ supported for local tests:
 
   printf 'admin\\n<password>\\n<password>\\n' | npm run --silent bootstrap-admin
 
-Respects FIXERBOARD_DATA_DIR (default: ./.fixerboard next to the current
+Respects OFFCLOCK_DATA_DIR (default: ./.offclock next to the current
 working directory). Refuses to overwrite an existing admin account.
 `;
 
@@ -160,7 +161,16 @@ async function main() {
   }
 
   const dataDir = path.resolve(
-    process.env.FIXERBOARD_DATA_DIR?.trim() || path.join(process.cwd(), '.fixerboard'),
+    // The OFFCLOCK_* name wins; the earlier FIXERBOARD_* name still works.
+    // With no explicit directory, keep using an existing ./.fixerboard
+    // data directory so an upgrade does not start with an empty board.
+    process.env.OFFCLOCK_DATA_DIR?.trim() ||
+      process.env.FIXERBOARD_DATA_DIR?.trim() ||
+      (existsSync(path.join(process.cwd(), '.offclock'))
+        ? path.join(process.cwd(), '.offclock')
+        : existsSync(path.join(process.cwd(), '.fixerboard'))
+          ? path.join(process.cwd(), '.fixerboard')
+          : path.join(process.cwd(), '.offclock')),
   );
   let store;
   try {

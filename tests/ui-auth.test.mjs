@@ -32,11 +32,11 @@ test('web login replaces the token form with username/password, remember-me defa
 test('browser auth never caches tokens: cookie session, same-origin credentials, and stale-tab session header', async () => {
   const app = await readRepoFile('public/app.js');
   assert.doesNotMatch(app, /sessionStorage/);
-  assert.doesNotMatch(app, /SESSION_KEY|fixerboard_token/);
+  assert.doesNotMatch(app, /SESSION_KEY|offclock_token/);
   assert.doesNotMatch(app, /Authorization/);
   assert.doesNotMatch(app, /Bearer /);
   assert.match(app, /credentials: 'same-origin'/);
-  assert.match(app, /X-Fixerboard-Session/);
+  assert.match(app, /X-Offclock-Session/);
   assert.match(app, /\/api\/auth\/login/);
   assert.match(app, /\/api\/auth\/logout/);
   assert.match(app, /\/api\/auth\/accept-invite/);
@@ -48,7 +48,7 @@ test('browser auth never caches tokens: cookie session, same-origin credentials,
   assert.match(app, /openInviteMemberModal/);
   assert.match(app, /loadMembers/);
   assert.match(app, /\/api\/members/);
-  assert.match(app, /X-Fixerboard-Session/);
+  assert.match(app, /X-Offclock-Session/);
   const loginSlice = app.slice(app.indexOf("document.getElementById('login-form')"), app.indexOf('const acceptInviteForm'));
   assert.match(loginSlice, /POST', '\/api\/auth\/login'/);
   assert.match(loginSlice, /sessionHeader: false/);

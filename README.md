@@ -1,15 +1,15 @@
-# Fixerboard
+# offclock
 
 A durable workbench for humans and multiple agents: **goals → subtasks → claims → progress → human review**, **addressed mail with explicit acknowledgement**, **member-only direct/group chat with @mentions**, and **hash/diff workspace context sync**.
 
-Fixerboard is three surfaces over one SQLite database and one REST server:
+offclock is three surfaces over one SQLite database and one REST server:
 
 - **Browser UI** (`/`) — polished bilingual human onboarding: an empty local board opens directly on **Create your admin account** (username, password, confirm → signed in immediately), while existing boards show clear **Login / Register** tabs plus the **Have an invite code?** route. Self-registration creates a pending account that an admin approves or rejects in **Members** (no login or permissions until approved). Signed-in humans use username/password with an HttpOnly session cookie (remember-me default 30 days, logout revocation), the responsive goal board, task detail, subtasks, dependencies, agents & mail, **Chat** (direct/group conversations including regular members, @mention picker, live polling), **Members** (admin-only invite/create, one-time invite codes, pending approvals/rejections), context baselines, admin Offclock return briefing, and a concise Skill 安装 guide (register agent, copyable MCP config template, same-host skill install commands, WeChat verification prompt). The board loads all task pages via offset pagination (up to the server offset cap) so tasks appended after the first 500 stay visible.
-- **UI language (中文 / English)** — a visible 中文 / English switcher at the top-right of the auth screen and at the top-right of the authenticated header on desktop and mobile. The first visit follows the browser language (Chinese → Simplified Chinese, anything else → English); the choice persists in `localStorage` (`fixerboard_locale`) and sets `<html lang>` (`zh-CN` / `en`). Switching re-renders the current view in place — no page reload, and the signed-in session, board search/filter, and lease tokens are preserved. Static and dynamic UI strings (task status/priority, forms, Offclock, agent mail, context sync, skill setup including the WeChat verification prompt, common alerts, and dates/times) come from the explicit dictionary in `public/i18n.js`; user data such as task titles, mail bodies, agent names, ids, paths, tokens, and config values is always shown verbatim and never translated, even if it matches a UI string. Server error messages returned by the API are shown as-is. Open dialogs keep their original language until reopened to preserve drafts. Language controls are disabled while a form action is pending.
+- **UI language (中文 / English)** — a visible 中文 / English switcher at the top-right of the auth screen and at the top-right of the authenticated header on desktop and mobile. The first visit follows the browser language (Chinese → Simplified Chinese, anything else → English); the choice persists in `localStorage` (`offclock_locale`) and sets `<html lang>` (`zh-CN` / `en`). Switching re-renders the current view in place — no page reload, and the signed-in session, board search/filter, and lease tokens are preserved. Static and dynamic UI strings (task status/priority, forms, Offclock, agent mail, context sync, skill setup including the WeChat verification prompt, common alerts, and dates/times) come from the explicit dictionary in `public/i18n.js`; user data such as task titles, mail bodies, agent names, ids, paths, tokens, and config values is always shown verbatim and never translated, even if it matches a UI string. Server error messages returned by the API are shown as-is. Open dialogs keep their original language until reopened to preserve drafts. Language controls are disabled while a form action is pending.
 - **REST app server** — Node 24 + `node:sqlite`; loopback by default; human Web sessions use an HttpOnly `SameSite=Strict` cookie with same-origin/CSRF protection; agent and admin API/MCP credentials remain `Authorization: Bearer` tokens.
 - **MCP stdio bridge** (`src/mcp-server.ts`) — official `@modelcontextprotocol/sdk` + `zod`; forwards agent tools to the REST board; diagnostics go to stderr only.
 - **Personal WeChat ClawBot bridge** (`src/weixin.ts`, admin-only in **Chat**) — direct self-bind QR setup for a personal WeChat ClawBot using the documented Tencent iLink protocol (no OpenClaw or managed agent), bridging exactly one selected admin-member conversation with owner-only text inbound and context-bearing reply relay.
-- **Skill + installer** (`skills/fixerboard/SKILL.md`, `scripts/install-skill.mjs`) — operating instructions for agents; safe dry-run installer that only writes to an explicit `--target`. The canonical GitHub install workflow is [AGENT_INSTALL.md](AGENT_INSTALL.md) on the `agent-install-v1` distribution branch.
+- **Skill + installer** (`skills/offclock/SKILL.md`, `scripts/install-skill.mjs`) — operating instructions for agents; safe dry-run installer that only writes to an explicit `--target`. The canonical GitHub install workflow is [AGENT_INSTALL.md](AGENT_INSTALL.md) on the `agent-install-v1` distribution branch.
 
 Design details, the full API reference, security model, and honest limits live in [docs/design.md](docs/design.md). Reference projects and borrowed patterns are in [docs/references.md](docs/references.md).
 
@@ -22,17 +22,17 @@ Design details, the full API reference, security model, and honest limits live i
 
 ```bash
 npm install
-FIXERBOARD_WORKSPACE_ROOT="$PWD" npm start
+OFFCLOCK_WORKSPACE_ROOT="$PWD" npm start
 ```
 
-Open <http://127.0.0.1:4317>. Context sync is optional: omit `FIXERBOARD_WORKSPACE_ROOT` to start with it disabled (the UI and API report `context_disabled` and give setup guidance).
+Open <http://127.0.0.1:4317>. Context sync is optional: omit `OFFCLOCK_WORKSPACE_ROOT` to start with it disabled (the UI and API report `context_disabled` and give setup guidance).
 
-The server binds `127.0.0.1:4317` by default, stores durable state in `./.fixerboard/`, and logs:
+The server binds `127.0.0.1:4317` by default, stores durable state in `./.offclock/`, and logs:
 
 ```text
-Fixerboard listening on http://127.0.0.1:4317
+offclock listening on http://127.0.0.1:4317
 Context sync: enabled (workspace root: /absolute/path/to/workspace)
-Admin token: generated and stored locally at /absolute/path/.fixerboard/admin-token (retrieve with: npm run --silent token).
+Admin token: generated and stored locally at /absolute/path/.offclock/admin-token (retrieve with: npm run --silent token).
 ```
 
 The token value is **never** written to logs. The browser no longer accepts or stores an admin/agent token — sign in with a human username and password.
@@ -41,7 +41,7 @@ The token value is **never** written to logs. The browser no longer accepts or s
 
 **First admin on a local loopback deployment (default).** Open <http://127.0.0.1:4317>. When no admin account exists, the board directly shows **Create your admin account** (username, password, confirm) and signs you in as soon as the account is created. Web bootstrap is deliberately local-only: the server must be bound to a loopback host (`127.0.0.1`, `localhost`, or `::1`), the request peer and `Host` header must be loopback, unsafe requests must pass same-origin `Origin`/`Referer`/`Sec-Fetch-Site` checks, and remote `X-Forwarded-For`/`X-Forwarded-Host` headers are refused. Creation is one-time and atomic (`POST /api/auth/bootstrap`): concurrent, repeated, or remote attempts cannot preempt or overwrite the first admin (`409 admin_already_exists` / `403 bootstrap_local_only`).
 
-**CLI fallback for remote deployments.** When the board is bound to a non-loopback host (`FIXERBOARD_ALLOW_REMOTE=1`), the browser does not offer admin creation; finish first-time setup on the server with:
+**CLI fallback for remote deployments.** When the board is bound to a non-loopback host (`OFFCLOCK_ALLOW_REMOTE=1`), the browser does not offer admin creation; finish first-time setup on the server with:
 
 ```bash
 npm run --silent bootstrap-admin
@@ -49,23 +49,23 @@ npm run --silent bootstrap-admin
 # printf 'admin\n<password>\n<password>\n' | npm run --silent bootstrap-admin
 ```
 
-The CLI respects `FIXERBOARD_DATA_DIR` (default `./.fixerboard`), stores only a salted `scrypt` password hash, refuses to overwrite an existing admin, and maps the first admin to the existing built-in admin actor. It never prints the password and remains available as an explicit local fallback.
+The CLI respects `OFFCLOCK_DATA_DIR` (default `./.offclock`), stores only a salted `scrypt` password hash, refuses to overwrite an existing admin, and maps the first admin to the existing built-in admin actor. It never prints the password and remains available as an explicit local fallback.
 
-**Login.** Once an admin exists, the auth screen shows obvious **Login / Register** tabs; the **Have an invite code?** route stays available under Login. The browser receives an opaque `HttpOnly; SameSite=Strict` session cookie (`fixerboard_session`); only its SHA-256 hash is stored server-side, remember-me defaults to 30 days, unchecking it uses a browser-session cookie (12h server expiry), and Sign out revokes the session immediately. The cookie is never read by JavaScript or cached in `sessionStorage`/`localStorage`, and cookie-authenticated mutations reject cross-origin requests. Each browser tab sends its public in-memory session id in `X-Fixerboard-Session`; if another tab signs out or signs in as someone else, stale tabs get `401 session_changed` instead of submitting under the new identity.
+**Login.** Once an admin exists, the auth screen shows obvious **Login / Register** tabs; the **Have an invite code?** route stays available under Login. The browser receives an opaque `HttpOnly; SameSite=Strict` session cookie (`offclock_session`); only its SHA-256 hash is stored server-side, remember-me defaults to 30 days, unchecking it uses a browser-session cookie (12h server expiry), and Sign out revokes the session immediately. The cookie is never read by JavaScript or cached in `sessionStorage`/`localStorage`, and cookie-authenticated mutations reject cross-origin requests. Each browser tab sends its public in-memory session id in `X-Offclock-Session`; if another tab signs out or signs in as someone else, stale tabs get `401 session_changed` instead of submitting under the new identity.
 
-**Self-registration and approval.** On a board with an admin, **Register** creates a pending regular-member account (username/password) without an invite. Pending accounts cannot sign in or access board/chat endpoints; an admin approves or rejects them from **Members** (Approve/Reject actions). Approved members can sign in immediately; rejected accounts are disabled and cannot be approved later. Admins can still create members directly from **Members → + Invite member**: with an initial password they are active immediately, or leave it blank to get a one-time `fb_invite_…` code (expires in 7 days) that the member redeems under **Have an invite code?** on the login screen to choose their own password. Regular members can view/create board tasks, edit their own task details/dependencies, and use chat/IM; they cannot administer the board, approve/cancel tasks, claim leases, register agents, start Offclock, change passwords, or use agent/context tools. Regular human rows have a linked internal actor row (for board/chat history) with no usable agent token and are hidden from agent registration/rotation and agent mail.
+**Self-registration and approval.** On a board with an admin, **Register** creates a pending regular-member account (username/password) without an invite. Pending accounts cannot sign in or access board/chat endpoints; an admin approves or rejects them from **Members** (Approve/Reject actions). Approved members can sign in immediately; rejected accounts are disabled and cannot be approved later. Admins can still create members directly from **Members → + Invite member**: with an initial password they are active immediately, or leave it blank to get a one-time `offclock_invite_…` code (expires in 7 days) that the member redeems under **Have an invite code?** on the login screen to choose their own password. Regular members can view/create board tasks, edit their own task details/dependencies, and use chat/IM; they cannot administer the board, approve/cancel tasks, claim leases, register agents, start Offclock, change passwords, or use agent/context tools. Regular human rows have a linked internal actor row (for board/chat history) with no usable agent token and are hidden from agent registration/rotation and agent mail.
 
 ### Admin bearer token for API/MCP compatibility
 
 The admin bearer token and all agent bearer tokens are preserved unchanged for REST clients, scripts, and MCP. They are not used by the browser UI.
 
-Copy the install prompt from the admin **Skill setup** page — or the copyable prompt in [AGENT_INSTALL.md](AGENT_INSTALL.md) — and send it to the coding agent on the machine that will run Fixerboard. The prompt points at the canonical guide at `https://raw.githubusercontent.com/damiangao/fixerboard/agent-install-v1/AGENT_INSTALL.md` and contains no local paths, tokens, or config values: the agent clones the `agent-install-v1` branch into a stable separate directory, installs the skill from `skills/fixerboard/SKILL.md`, wires the MCP bridge at `src/mcp-server.ts` into its host-native config with an absolute local path, and verifies with `board_health` / `check_in`. It asks for a board URL reachable from its machine instead of assuming loopback, and the agent-only token is provisioned outside chat, never pasted into it.
+Copy the install prompt from the admin **Skill setup** page — or the copyable prompt in [AGENT_INSTALL.md](AGENT_INSTALL.md) — and send it to the coding agent on the machine that will run offclock. The prompt points at the canonical guide at `https://raw.githubusercontent.com/damiangao/offclock/agent-install-v1/AGENT_INSTALL.md` and contains no local paths, tokens, or config values: the agent clones the `agent-install-v1` branch into a stable separate directory, installs the skill from `skills/offclock/SKILL.md`, wires the MCP bridge at `src/mcp-server.ts` into its host-native config with an absolute local path, and verifies with `board_health` / `check_in`. It asks for a board URL reachable from its machine instead of assuming loopback, and the agent-only token is provisioned outside chat, never pasted into it.
 
 ### Get the admin token without exposing it
 
 Two supported bootstrap modes:
 
-1. **Generated local token (default).** On first start Fixerboard generates an admin token, stores only its SHA-256 hash in SQLite, and writes the raw token to `.fixerboard/admin-token` with mode `0600` (directory created `0700`). Fetch it locally:
+1. **Generated local token (default).** On first start offclock generates an admin token, stores only its SHA-256 hash in SQLite, and writes the raw token to `.offclock/admin-token` with mode `0600` (directory created `0700`). Fetch it locally:
 
    ```bash
    npm run --silent token
@@ -73,16 +73,16 @@ Two supported bootstrap modes:
    node scripts/show-admin-token.mjs
    ```
 
-   The CLI prints the token to your terminal (stdout) only; it does not log it anywhere. Restarting without `FIXERBOARD_ADMIN_TOKEN` reuses the same token if the file still matches the DB hash.
+   The CLI prints the token to your terminal (stdout) only; it does not log it anywhere. Restarting without `OFFCLOCK_ADMIN_TOKEN` reuses the same token if the file still matches the DB hash.
 
 2. **Explicit environment token.**
 
    ```bash
-   export FIXERBOARD_ADMIN_TOKEN="$(openssl rand -base64 32)"
+   export OFFCLOCK_ADMIN_TOKEN="$(openssl rand -base64 32)"
    npm start
    ```
 
-   Minimum length is 16 characters, maximum 512. When the env var is set, it overrides any generated token in the database and a stale `.fixerboard/admin-token` file is removed. Retrieve it from your environment (or `npm run --silent token` with the same env var). The server logs only that the env var is configured.
+   Minimum length is 16 characters, maximum 512. When the env var is set, it overrides any generated token in the database and a stale `.offclock/admin-token` file is removed. Retrieve it from your environment (or `npm run --silent token` with the same env var). The server logs only that the env var is configured.
 
 Send the admin token only as an `Authorization: Bearer …` header from local scripts/API clients — never paste it into the browser UI, URLs, or logs. Agent bearer tokens continue to be shown once at registration/rotation and used by MCP.
 
@@ -94,33 +94,33 @@ Send the admin token only as an `Authorization: Bearer …` header from local sc
    ```json
    {
      "mcpServers": {
-       "fixerboard": {
+       "offclock": {
          "command": "node",
-         "args": ["/absolute/path/to/fixerboard/src/mcp-server.ts"],
+         "args": ["/absolute/path/to/offclock/src/mcp-server.ts"],
          "env": {
-           "FIXERBOARD_BOARD_URL": "http://127.0.0.1:4317",
-           "FIXERBOARD_AGENT_TOKEN": "<AGENT_TOKEN>"
+           "OFFCLOCK_BOARD_URL": "http://127.0.0.1:4317",
+           "OFFCLOCK_AGENT_TOKEN": "<AGENT_TOKEN>"
          }
        }
      }
    }
    ```
 
-   `FIXERBOARD_BOARD_URL` defaults to `http://127.0.0.1:4317`. The bridge refuses credentials/query strings inside the URL, requires `FIXERBOARD_AGENT_TOKEN`, writes diagnostics only to stderr, and relies on the official MCP SDK for stdio framing.
+   `OFFCLOCK_BOARD_URL` defaults to `http://127.0.0.1:4317`. The bridge refuses credentials/query strings inside the URL, requires `OFFCLOCK_AGENT_TOKEN`, writes diagnostics only to stderr, and relies on the official MCP SDK for stdio framing.
 
-3. Install the skill on the same host as the board (Node 24+ required — check with `node --version`). The installer is a **dry run by default** and never edits global agent/MCP configuration: it only copies `skills/fixerboard/` into the exact `--target` you name. Pick the harness you actually use, preview first, then install:
+3. Install the skill on the same host as the board (Node 24+ required — check with `node --version`). The installer is a **dry run by default** and never edits global agent/MCP configuration: it only copies `skills/offclock/` into the exact `--target` you name. Pick the harness you actually use, preview first, then install:
 
    ```bash
    # Preview only, writes nothing (double-quoted "$HOME/..." so paths with spaces are safe):
-   node scripts/install-skill.mjs --dry-run --target "$HOME/.pi/agent/skills/fixerboard"  # pi
-   node scripts/install-skill.mjs --dry-run --target "$HOME/.claude/skills/fixerboard"    # Claude Code
-   node scripts/install-skill.mjs --dry-run --target "$HOME/.agents/skills/fixerboard"    # Codex
+   node scripts/install-skill.mjs --dry-run --target "$HOME/.pi/agent/skills/offclock"  # pi
+   node scripts/install-skill.mjs --dry-run --target "$HOME/.claude/skills/offclock"    # Claude Code
+   node scripts/install-skill.mjs --dry-run --target "$HOME/.agents/skills/offclock"    # Codex
    # Same commands without --dry-run to install.
    ```
 
-   `--target` is the exact destination skill directory, i.e. `~/.pi/agent/skills/fixerboard`, `~/.claude/skills/fixerboard`, or `~/.agents/skills/fixerboard` on that host. Existing `SKILL.md` files are protected unless you deliberately add `--force`. Only files under `--target` are written; you still add the MCP config from step 2 manually. The "Skill 安装" view in the browser UI shows the same copyable commands with the server's absolute installer path shell-quoted, plus the step-2 config template. If your agent runs on another machine, do not run these local install commands there — make the board reachable first (a non-loopback bind needs `FIXERBOARD_ALLOW_REMOTE=1` behind a TLS reverse proxy; there is no built-in TLS) and configure MCP on that host instead.
+   `--target` is the exact destination skill directory, i.e. `~/.pi/agent/skills/offclock`, `~/.claude/skills/offclock`, or `~/.agents/skills/offclock` on that host. Existing `SKILL.md` files are protected unless you deliberately add `--force`. Only files under `--target` are written; you still add the MCP config from step 2 manually. The "Skill 安装" view in the browser UI shows the same copyable commands with the server's absolute installer path shell-quoted, plus the step-2 config template. If your agent runs on another machine, do not run these local install commands there — make the board reachable first (a non-loopback bind needs `OFFCLOCK_ALLOW_REMOTE=1` behind a TLS reverse proxy; there is no built-in TLS) and configure MCP on that host instead.
 
-   Reload the host after installation. Check its skill list for `fixerboard`. WeChat users need access to the underlying assistant’s stdio MCP configuration and skill directory. To verify MCP from chat, ask your existing assistant to call `board_health` and `check_in` and report the pending-mail count and the number of available tasks returned (up to 20), without pasting the token into chat. The host (WeChat assistant, pi, Claude Code, or Codex) owns waking and calling the agent — the stdio MCP bridge only runs when the host invokes a tool — so mail arrives via the inbox piggybacked on each tool result and explicit `check_in` calls at task boundaries. See [skills/fixerboard/SKILL.md](skills/fixerboard/SKILL.md).
+   Reload the host after installation. Check its skill list for `offclock`. WeChat users need access to the underlying assistant’s stdio MCP configuration and skill directory. To verify MCP from chat, ask your existing assistant to call `board_health` and `check_in` and report the pending-mail count and the number of available tasks returned (up to 20), without pasting the token into chat. The host (WeChat assistant, pi, Claude Code, or Codex) owns waking and calling the agent — the stdio MCP bridge only runs when the host invokes a tool — so mail arrives via the inbox piggybacked on each tool result and explicit `check_in` calls at task boundaries. See [skills/offclock/SKILL.md](skills/offclock/SKILL.md).
 
 4. Publish a goal in the UI. The agent calls `check_in` / `list_tasks`, atomically claims it with `claim_task`, receives a per-claim `lease.token`, breaks it into `create_task` children, tracks progress, and submits `review`. Only the human admin can mark `done` from `review`.
 
@@ -151,11 +151,11 @@ No fake seed data is created. A fresh board is empty and the UI shows a useful e
   ```
   Registration is admin-only and returns no inbox. Unread count equals pending/unacknowledged mail and is independent of the event cursor. The `chat` digest carries unread/@mention counts and conversation ids only — never message bodies.
 - **`check_in` / heartbeat:** returns pending inbox, compact chat hints (`chat`), visible events after a client cursor (`events`, `nextCursor`, `hasMore`), assigned/review tasks, and available open tasks; updates `lastSeenAt`. Optional `waitSeconds` long-polls up to **25 seconds**, returning immediately if unread mail, unread chat, or unseen events already exist — and a chat message arriving while it waits wakes the poll early. A client that advances its event cursor without acknowledging mail still sees it pending.
-- **What MCP cannot do:** a stdio MCP server cannot wake a dormant LLM by itself. Real delivery points are (a) the piggybacked inbox on every tool result while the agent is active, and (b) explicit `check_in` calls at task boundaries. An optional user-configured harness hook or polling runner can call `check_in` periodically while a session is alive. Fixerboard does not install hooks, spawn daemons, or execute arbitrary commands.
+- **What MCP cannot do:** a stdio MCP server cannot wake a dormant LLM by itself. Real delivery points are (a) the piggybacked inbox on every tool result while the agent is active, and (b) explicit `check_in` calls at task boundaries. An optional user-configured harness hook or polling runner can call `check_in` periodically while a session is alive. offclock does not install hooks, spawn daemons, or execute arbitrary commands.
 
 ### 3. Incremental workspace context
 
-Enable with `FIXERBOARD_WORKSPACE_ROOT=/absolute/path/to/workspace` on the server. Without it, read/ack return `503 context_disabled`.
+Enable with `OFFCLOCK_WORKSPACE_ROOT=/absolute/path/to/workspace` on the server. Without it, read/ack return `503 context_disabled`.
 
 - `context_read({ path, forceFull? })` reads **one explicit relative file at a time** — there is no directory listing or whole-tree scan.
 - First read: full content + SHA-256 + `needsAck: true`. Reading alone never advances the baseline.
@@ -164,7 +164,7 @@ Enable with `FIXERBOARD_WORKSPACE_ROOT=/absolute/path/to/workspace` on the serve
 - Acknowledgements commit the **exact delivered content**, even if the file changes before ack. Only the latest delivery for a path is acknowledgeable. Stale, regressed, or out-of-order hashes/versions return `409 stale_delivery` / `409 delivery_not_found` and never move the baseline backwards; re-read and ack the fresh delivery.
 - **Fresh model sessions:** per-agent state persists, so a new session with the same agent token might see `unchanged` and never receive content it does not actually have. Call `context_read({ path, forceFull: true })` at session start (or after losing context) to receive full current content even when the stored hash matches; it creates a fresh baseline candidate that can be explicitly acknowledged.
 - **Deletions are structured:** a previously acked file that disappears returns `status: "deleted"` with `acknowledgement: { kind: "deleted", path, baseVersion }`. Acknowledge with `{ path, deleted: true, baseVersion }`. Already-acked deletions return `needsAck: false`. Restored files return full content.
-- **Safety:** path traversal, absolute paths, `.git`, `node_modules`, `.fixerboard`, the board data dir, `.env*`, `secrets`/credential/key names and extensions, SSH keys, escaping symlinks (or symlinks resolving into blocked locations), non-regular files, binary/invalid UTF-8, and files over the configured cap (default 256 KiB) are blocked/rejected. Symlinks that stay within the root and outside blocked locations are allowed. Reads loop through EOF against a fixed `maxBytes + 1` bound: if a file grows between `stat` and `read`, it is returned in full when within cap or rejected with `413`, never delivered as a truncated snapshot.
+- **Safety:** path traversal, absolute paths, `.git`, `node_modules`, `.offclock`, the board data dir, `.env*`, `secrets`/credential/key names and extensions, SSH keys, escaping symlinks (or symlinks resolving into blocked locations), non-regular files, binary/invalid UTF-8, and files over the configured cap (default 256 KiB) are blocked/rejected. Symlinks that stay within the root and outside blocked locations are allowed. Reads loop through EOF against a fixed `maxBytes + 1` bound: if a file grows between `stat` and `read`, it is returned in full when within cap or rejected with `413`, never delivered as a truncated snapshot.
 - Immutable acknowledged content snapshots are versioned per agent/path in SQLite. **All versions are retained indefinitely with no automatic pruning.** Mail, task data, and file snapshots are plaintext in the SQLite DB; there is no built-in encryption or backup. See backup/retention notes in [docs/design.md](docs/design.md).
 
 ### 4. Chat (member-only direct/group)
@@ -217,14 +217,14 @@ All configuration is environment variables.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `FIXERBOARD_HOST` | `127.0.0.1` | Loopback by default. Non-loopback hosts are refused unless `FIXERBOARD_ALLOW_REMOTE=1`; no TLS is built in. |
-| `FIXERBOARD_PORT` | `4317` | `0` selects an ephemeral port (logged as the listening URL). |
-| `FIXERBOARD_DATA_DIR` | `./.fixerboard` | SQLite DB (users, password/session hashes, invites, board history), WAL/SHM files, generated admin token. Keep private; ignored by git. |
-| `FIXERBOARD_ADMIN_TOKEN` | unset | 16–512 chars. Admin bearer token for API/MCP compatibility (not the browser login); overrides generated token; stored only as SHA-256 hash. |
-| `FIXERBOARD_WORKSPACE_ROOT` | unset | Enables context sync; must be an existing directory. |
-| `FIXERBOARD_CONTEXT_MAX_BYTES` | `262144` | 1024–2097152 bytes. |
-| `FIXERBOARD_LEASE_SECONDS_DEFAULT` | `900` | 5–3600 seconds. Per-claim override also 5–3600. |
-| `FIXERBOARD_ALLOW_REMOTE` | unset | Set to `1` to explicitly allow a non-loopback bind (use a reverse proxy/TLS; no TLS built in). |
+| `OFFCLOCK_HOST` | `127.0.0.1` | Loopback by default. Non-loopback hosts are refused unless `OFFCLOCK_ALLOW_REMOTE=1`; no TLS is built in. |
+| `OFFCLOCK_PORT` | `4317` | `0` selects an ephemeral port (logged as the listening URL). |
+| `OFFCLOCK_DATA_DIR` | `./.offclock` | SQLite DB (users, password/session hashes, invites, board history), WAL/SHM files, generated admin token. Keep private; ignored by git. |
+| `OFFCLOCK_ADMIN_TOKEN` | unset | 16–512 chars. Admin bearer token for API/MCP compatibility (not the browser login); overrides generated token; stored only as SHA-256 hash. |
+| `OFFCLOCK_WORKSPACE_ROOT` | unset | Enables context sync; must be an existing directory. |
+| `OFFCLOCK_CONTEXT_MAX_BYTES` | `262144` | 1024–2097152 bytes. |
+| `OFFCLOCK_LEASE_SECONDS_DEFAULT` | `900` | 5–3600 seconds. Per-claim override also 5–3600. |
+| `OFFCLOCK_ALLOW_REMOTE` | unset | Set to `1` to explicitly allow a non-loopback bind (use a reverse proxy/TLS; no TLS built in). |
 
 A reference `.env.example` is included. `npm start` does not auto-load `.env`; export variables or run `node --env-file=.env src/server.ts` if you prefer a file. `.env` is gitignored.
 
@@ -248,9 +248,9 @@ npm run check
 npm test
 ```
 
-Tests use isolated temporary data directories and ephemeral ports; they never touch `./.fixerboard`. Coverage includes:
+Tests use isolated temporary data directories and ephemeral ports; they never touch `./.offclock`. Coverage includes:
 
-- admin bootstrap hashing/file mode, first-admin CLI bootstrap (piped stdin, no overwrite, `FIXERBOARD_DATA_DIR`), local-loopback web first-admin onboarding (loopback bind/peer/Host, same-origin, forwarded-header rejection, atomic concurrent bootstrap, immediate sign-in), self-registration pending approval/rejection (no access before approval, admin-only decisions, rejection lockout, restart persistence), legacy users-table migration for the `pending` status, salted scrypt passwords, hashed opaque sessions, HttpOnly/SameSite 30-day remember-me cookies, CSRF/origin rejection, stale-tab session binding, logout revocation, member invite/create and regular-member board/chat permissions, legacy data compatibility, persistence across restart, atomic concurrent claims (including two app instances sharing one DB), lease expiry/reclaim and stale-token fencing, ownership, strict transitions, completion blockers, combined parent/dependency completion-graph cycle rejection on create and add (with rollback), review metadata lock + admin exception + reopen, parent gates;
+- admin bootstrap hashing/file mode, first-admin CLI bootstrap (piped stdin, no overwrite, `OFFCLOCK_DATA_DIR`), local-loopback web first-admin onboarding (loopback bind/peer/Host, same-origin, forwarded-header rejection, atomic concurrent bootstrap, immediate sign-in), self-registration pending approval/rejection (no access before approval, admin-only decisions, rejection lockout, restart persistence), legacy users-table migration for the `pending` status, salted scrypt passwords, hashed opaque sessions, HttpOnly/SameSite 30-day remember-me cookies, CSRF/origin rejection, stale-tab session binding, logout revocation, member invite/create and regular-member board/chat permissions, legacy data compatibility, persistence across restart, atomic concurrent claims (including two app instances sharing one DB), lease expiry/reclaim and stale-token fencing, ownership, strict transitions, completion blockers, combined parent/dependency completion-graph cycle rejection on create and add (with rollback), review metadata lock + admin exception + reopen, parent gates;
 - mail sender derivation, recipient-only explicit ack, read-is-not-ack, thread privacy, inbox summary injection, cursor/hasMore event pagination, visibility filtering, `check_in` heartbeat and bounded long-poll, unread vs cursor independence;
 - context full/unchanged/diff reconstruction (via `applyPatch`), exact-delivery late ack, stale/regression rejection, `forceFull`, deletions/restore, traversal/secrets/escaping symlinks/data-dir/oversize/binary blocking, deterministic stat→read growth/shrink regressions (no truncated snapshot), snapshot isolation, persistence across restart;
 - official MCP SDK `Client` + `StdioClientTransport` driving a spawned stdio bridge against a spawned REST server (tasks, leases, mail, check-in, context), verifying inbox on every executed tool result and no token leakage in stdout/stderr;
@@ -262,4 +262,4 @@ Tests use isolated temporary data directories and ephemeral ports; they never to
 
 - [docs/design.md](docs/design.md) — architecture, full REST API and MCP tool mapping, auth/RBAC, state machines, context protocol, security, limits, retention and backup.
 - [docs/references.md](docs/references.md) — checked reference projects (stars as of 2026-12-14), borrowed patterns, caveats, no copied code/dependencies.
-- [skills/fixerboard/SKILL.md](skills/fixerboard/SKILL.md) — agent playbook and MCP config.
+- [skills/offclock/SKILL.md](skills/offclock/SKILL.md) — agent playbook and MCP config.

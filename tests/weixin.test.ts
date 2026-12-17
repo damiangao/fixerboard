@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import test from 'node:test';
-import { FixerboardApp } from '../src/app.ts';
+import { OffclockApp } from '../src/app.ts';
 import {
   WeixinProtocolClient,
   WeixinProtocolError,
@@ -153,7 +153,7 @@ async function startFixture(): Promise<WeixinFixture> {
 }
 
 interface RunningBoard {
-  app: FixerboardApp;
+  app: OffclockApp;
   url: string;
   logs: unknown[];
 }
@@ -165,7 +165,7 @@ async function startBoard(
 ): Promise<RunningBoard> {
   const logs: unknown[] = [];
   const config = buildTestConfig({ dataDir });
-  const app = new FixerboardApp({
+  const app = new OffclockApp({
     config,
     logError: (error) => logs.push(error),
     weixin: {
@@ -304,7 +304,7 @@ test('sendMessage rejects nonzero ret or errcode even when ret is absent', async
     token: BOT_TOKEN,
     toUserId: OWNER_ID,
     text: 'hello',
-    clientId: 'fixerboard-test',
+    clientId: 'offclock-test',
   };
   for (const body of [{ errcode: -14, errmsg: 'paused' }, { ret: 0, errcode: -14 }, { ret: -1 }]) {
     const client = new WeixinProtocolClient({
@@ -330,7 +330,7 @@ test('sendMessage rejects nonzero ret or errcode even when ret is absent', async
 });
 
 test('WeChat bridge API is admin-only, validates the selected conversation, renders QR locally, and disconnects cleanly', async (t) => {
-  const dataDir = makeTempDir('fixerboard-weixin-api-');
+  const dataDir = makeTempDir('offclock-weixin-api-');
   const fixture = await startFixture();
   const board = await startBoard(dataDir, fixture);
   t.after(async () => {
@@ -355,7 +355,7 @@ test('WeChat bridge API is admin-only, validates the selected conversation, rend
   }>(board.url, 'POST', '/api/auth/login', { body: { username: 'casey', password: 'CaseyPassw0rd!' } });
   assert.equal(memberLogin.status, 200, memberLogin.text);
   const memberCookie = (memberLogin.headers.get('set-cookie') ?? '').split(';')[0] as string;
-  const memberHeaders = { Cookie: memberCookie, 'X-Fixerboard-Session': memberLogin.data.session.id };
+  const memberHeaders = { Cookie: memberCookie, 'X-Offclock-Session': memberLogin.data.session.id };
   assert.equal((await requestJson(board.url, 'GET', '/api/weixin/status', { token: alice.token })).status, 403);
   assert.equal((await requestJson(board.url, 'POST', '/api/weixin/connect', {
     token: alice.token,
@@ -443,7 +443,7 @@ test('WeChat bridge API is admin-only, validates the selected conversation, rend
 });
 
 test('self QR setup follows documented protocol: headers, PIN, redirect, confirmation, and persistence wiring', async (t) => {
-  const dataDir = makeTempDir('fixerboard-weixin-qr-');
+  const dataDir = makeTempDir('offclock-weixin-qr-');
   const fixture = await startFixture();
   const board = await startBoard(dataDir, fixture);
   t.after(async () => {
@@ -543,8 +543,8 @@ test('self QR setup follows documented protocol: headers, PIN, redirect, confirm
     base_info: { channel_version: string; bot_agent: string };
   };
   assert.equal(versions.get_updates_buf, '');
-  assert.match(versions.base_info.channel_version, /^3\.0\.1\/fixerboard-/);
-  assert.match(versions.base_info.bot_agent, /^Fixerboard\//);
+  assert.match(versions.base_info.channel_version, /^3\.0\.1\/offclock-/);
+  assert.match(versions.base_info.bot_agent, /^offclock\//);
   assert.equal(JSON.stringify(versions).includes('OpenClaw'), false, 'must not identify as OpenClaw');
 
   const qrRequest = fixture.requests.find((request) => request.path === '/ilink/bot/get_bot_qrcode');
@@ -591,7 +591,7 @@ test('self QR setup follows documented protocol: headers, PIN, redirect, confirm
 });
 
 test('QR expiry refreshes up to the limit and untrusted redirect/base destinations stop setup', async (t) => {
-  const dataDir = makeTempDir('fixerboard-weixin-refresh-');
+  const dataDir = makeTempDir('offclock-weixin-refresh-');
   const fixture = await startFixture();
   const board = await startBoard(dataDir, fixture);
   t.after(async () => {
@@ -654,7 +654,7 @@ test('QR expiry refreshes up to the limit and untrusted redirect/base destinatio
 });
 
 test('bridge posts confirmed-owner text inbound as admin, relays other-member replies with context, dedupes, and stops on disconnect', async (t) => {
-  const dataDir = makeTempDir('fixerboard-weixin-relay-');
+  const dataDir = makeTempDir('offclock-weixin-relay-');
   const fixture = await startFixture();
   const board = await startBoard(dataDir, fixture);
   t.after(async () => {
@@ -804,7 +804,7 @@ test('bridge posts confirmed-owner text inbound as admin, relays other-member re
   assert.equal(firstMsg.message_type, 2);
   assert.equal(firstMsg.message_state, 2);
   assert.equal(firstMsg.context_token, CONTEXT_TOKEN_1);
-  assert.match(String(firstMsg.client_id), /^fixerboard-/);
+  assert.match(String(firstMsg.client_id), /^offclock-/);
   const firstItems = firstMsg.item_list as Array<{ type: number; text_item: { text: string } }>;
   assert.equal(firstItems[0]?.type, 1);
   assert.match(firstItems[0]?.text_item.text ?? '', /Ops room/);
@@ -817,7 +817,7 @@ test('bridge posts confirmed-owner text inbound as admin, relays other-member re
   assert.equal(sendRequest.headers.get('authorizationtype'), 'ilink_bot_token');
   assert.match(sendRequest.headers.get('x-wechat-uin') ?? '', /^[A-Za-z0-9+/=]+$/);
   const sendBase = JSON.parse(sendRequest.rawBody) as { base_info?: { channel_version: string } };
-  assert.match(String(sendBase.base_info?.channel_version), /^3\.0\.1\/fixerboard-/);
+  assert.match(String(sendBase.base_info?.channel_version), /^3\.0\.1\/offclock-/);
 
   // A fresh owner inbound updates context_token; another agent reply uses it.
   queue.push({
@@ -887,7 +887,7 @@ test('bridge posts confirmed-owner text inbound as admin, relays other-member re
 });
 
 test('bridge persists cursor and dedupe across restart without backfilling old conversation history', async (t) => {
-  const dataDir = makeTempDir('fixerboard-weixin-persist-');
+  const dataDir = makeTempDir('offclock-weixin-persist-');
   const fixture = await startFixture();
   let board = await startBoard(dataDir, fixture);
   t.after(async () => {
@@ -987,7 +987,7 @@ test('bridge persists cursor and dedupe across restart without backfilling old c
 });
 
 test('bridge filters old inbound create_time_ms before updating context or posting across reconnect', async (t) => {
-  const dataDir = makeTempDir('fixerboard-weixin-inbound-time-');
+  const dataDir = makeTempDir('offclock-weixin-inbound-time-');
   const fixture = await startFixture();
   let clock = 1_700_000_000_000;
   const board = await startBoard(dataDir, fixture, { now: () => clock });
@@ -1131,7 +1131,7 @@ test('bridge filters old inbound create_time_ms before updating context or posti
 });
 
 test('bridge retries sendmessage nonzero errcode without advancing outbound delivery', async (t) => {
-  const dataDir = makeTempDir('fixerboard-weixin-send-errcode-');
+  const dataDir = makeTempDir('offclock-weixin-send-errcode-');
   const fixture = await startFixture();
   const board = await startBoard(dataDir, fixture);
   t.after(async () => {
@@ -1190,12 +1190,12 @@ test('bridge retries sendmessage nonzero errcode without advancing outbound deli
     undefined,
   );
   const clientIds = new Set(sendPayloads.map((payload) => (payload.msg as { client_id?: string } | undefined)?.client_id));
-  assert.deepEqual([...clientIds], [`fixerboard-${reply.data.message.id}`]);
+  assert.deepEqual([...clientIds], [`offclock-${reply.data.message.id}`]);
   assert.equal(board.logs.length, 0);
 });
 
 test('bridge retries QR status, getupdates, and sendmessage after DNS failures', async (t) => {
-  const dataDir = makeTempDir('fixerboard-weixin-dns-');
+  const dataDir = makeTempDir('offclock-weixin-dns-');
   const fixture = await startFixture();
   const realFetch = fixture.fetchImpl;
   const dnsFailures = { qrStatus: 0, updates: 0, send: 0 };

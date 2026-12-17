@@ -15,6 +15,7 @@ import {
   mergeChatHistory,
 } from '/chat-state.js';
 import {
+  LEGACY_LOCALE_STORAGE_KEY,
   LOCALE_STORAGE_KEY,
   formatDateTime,
   formatDuration as formatDurationForLocale,
@@ -43,7 +44,7 @@ const PRIORITY_WEIGHT = { high: 0, normal: 1, low: 2 };
 
 function readStoredLocale() {
   try {
-    return localStorage.getItem(LOCALE_STORAGE_KEY);
+    return localStorage.getItem(LOCALE_STORAGE_KEY) ?? localStorage.getItem(LEGACY_LOCALE_STORAGE_KEY);
   } catch {
     return null;
   }
@@ -489,7 +490,7 @@ async function api(method, path, options = {}) {
   const headers = { Accept: 'application/json', ...extraHeaders };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
-  if (sessionHeader && state.sessionId) headers['X-Fixerboard-Session'] = state.sessionId;
+  if (sessionHeader && state.sessionId) headers['X-Offclock-Session'] = state.sessionId;
   let response;
   try {
     const fetchOptions = {
@@ -3921,12 +3922,12 @@ function openRegisterModal() {
 function buildMcpConfig(token) {
   return {
     mcpServers: {
-      fixerboard: {
+      offclock: {
         command: 'node',
         args: [state.setup?.mcpServerPath || 'src/mcp-server.ts'],
         env: {
-          FIXERBOARD_BOARD_URL: window.location.origin,
-          FIXERBOARD_AGENT_TOKEN: token,
+          OFFCLOCK_BOARD_URL: window.location.origin,
+          OFFCLOCK_AGENT_TOKEN: token,
         },
       },
     },
@@ -4343,7 +4344,7 @@ async function loadContext({ silent = false } = {}) {
 }
 
 function contextDisabledCallout() {
-  const command = 'FIXERBOARD_WORKSPACE_ROOT=/absolute/path/to/workspace npm start';
+  const command = 'OFFCLOCK_WORKSPACE_ROOT=/absolute/path/to/workspace npm start';
   const callout = el('div', { class: 'callout callout-warn' },
     el('div', {},
       el('strong', { text: tr('context.disabledTitle') }),
@@ -4657,9 +4658,9 @@ function renderSetup() {
   // expands a leading "~/" itself). No runnable command here has a placeholder.
   const installerCommand = `node ${shellQuote(setup.installerPath || 'scripts/install-skill.mjs')}`;
   const skillTargets = [
-    { name: 'pi', dir: '~/.pi/agent/skills/fixerboard', shellDir: '"$HOME/.pi/agent/skills/fixerboard"' },
-    { name: 'Claude Code', dir: '~/.claude/skills/fixerboard', shellDir: '"$HOME/.claude/skills/fixerboard"' },
-    { name: 'Codex', dir: '~/.agents/skills/fixerboard', shellDir: '"$HOME/.agents/skills/fixerboard"' },
+    { name: 'pi', dir: '~/.pi/agent/skills/offclock', shellDir: '"$HOME/.pi/agent/skills/offclock"' },
+    { name: 'Claude Code', dir: '~/.claude/skills/offclock', shellDir: '"$HOME/.claude/skills/offclock"' },
+    { name: 'Codex', dir: '~/.agents/skills/offclock', shellDir: '"$HOME/.agents/skills/offclock"' },
   ].map((target) => el('div', { class: 'skill-target' },
     el('div', { class: 'section-title' }, `${target.name}${tr('setup.hostSuffix', { dir: target.dir })}`),
     copyRow(`${installerCommand} --dry-run --target ${target.shellDir}`, `${installerCommand} --dry-run --target ${target.shellDir}`, tr('setup.copyPreview')),

@@ -8,6 +8,8 @@ import {
   readCookie,
   serializeClearSessionCookie,
   serializeSessionCookie,
+  LEGACY_SESSION_COOKIE_NAME,
+  LEGACY_SESSION_HEADER_NAME,
   SESSION_COOKIE_NAME,
   SESSION_HEADER_NAME,
 } from './auth.ts';
@@ -47,7 +49,7 @@ const STATIC_FILES: Record<string, { file: string; contentType: string }> = {
   '/favicon.svg': { file: 'favicon.svg', contentType: 'image/svg+xml; charset=utf-8' },
 };
 
-export interface FixerboardAppOptions {
+export interface OffclockAppOptions {
   config: BoardConfig;
   now?: () => number;
   logError?: (error: unknown) => void;
@@ -74,7 +76,7 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-export class FixerboardApp {
+export class OffclockApp {
   readonly config: BoardConfig;
   readonly store: BoardStore;
   readonly board: BoardService;
@@ -94,9 +96,9 @@ export class FixerboardApp {
   private activeHandlers = 0;
   private drainWaiters: Array<() => void> = [];
 
-  constructor(options: FixerboardAppOptions) {
+  constructor(options: OffclockAppOptions) {
     this.config = options.config;
-    this.logError = options.logError ?? ((error) => console.error('[fixerboard] Unexpected error:', error));
+    this.logError = options.logError ?? ((error) => console.error('[offclock] Unexpected error:', error));
     this.store = new BoardStore(this.config.dataDir);
     const now = options.now ?? (() => Date.now());
     try {
@@ -242,14 +244,16 @@ export class FixerboardApp {
       if (!actor) throw unauthorized();
       return { actor, session: null, viaCookie: false };
     }
-    const cookieToken = readCookie(req.headers.cookie, SESSION_COOKIE_NAME);
+    const cookieToken =
+      readCookie(req.headers.cookie, SESSION_COOKIE_NAME) ??
+      readCookie(req.headers.cookie, LEGACY_SESSION_COOKIE_NAME);
     if (!cookieToken) {
       if (options.required) throw unauthorized('Missing session cookie or bearer token');
       return null;
     }
     const result = this.accounts.authenticateSession(cookieToken);
     if (!result) throw unauthorized('Invalid or expired session');
-    const rawHeader = req.headers[SESSION_HEADER_NAME];
+    const rawHeader = req.headers[SESSION_HEADER_NAME] ?? req.headers[LEGACY_SESSION_HEADER_NAME];
     const headerSessionId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
     if (headerSessionId !== undefined && headerSessionId !== '' && headerSessionId !== result.session.id) {
       throw new HttpError(401, 'session_changed', 'Session changed in another tab; reload to continue');
@@ -577,12 +581,14 @@ export class FixerboardApp {
     if (pathname === '/api/auth/logout') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       this.assertSameOrigin(req);
-      const cookieToken = readCookie(req.headers.cookie, SESSION_COOKIE_NAME);
+      const cookieToken =
+      readCookie(req.headers.cookie, SESSION_COOKIE_NAME) ??
+      readCookie(req.headers.cookie, LEGACY_SESSION_COOKIE_NAME);
       let revoked = false;
       if (cookieToken) {
         const current = this.accounts.authenticateSession(cookieToken);
         if (current) {
-          const rawHeader = req.headers[SESSION_HEADER_NAME];
+          const rawHeader = req.headers[SESSION_HEADER_NAME] ?? req.headers[LEGACY_SESSION_HEADER_NAME];
           const headerSessionId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
           if (headerSessionId !== undefined && headerSessionId !== '' && headerSessionId !== current.session.id) {
             throw new HttpError(401, 'session_changed', 'Session changed in another tab; reload to continue');
@@ -602,7 +608,10 @@ export class FixerboardApp {
 
     if (pathname === '/api/auth/session') {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
-      const hasAuth = Boolean(req.headers.authorization) || readCookie(req.headers.cookie, SESSION_COOKIE_NAME) !== null;
+      const hasAuth =
+        Boolean(req.headers.authorization) ||
+        readCookie(req.headers.cookie, SESSION_COOKIE_NAME) !== null ||
+        readCookie(req.headers.cookie, LEGACY_SESSION_COOKIE_NAME) !== null;
       if (!hasAuth) {
         this.sendJson(res, 200, this.unauthenticatedAuthState(req));
         return;
@@ -641,7 +650,7 @@ export class FixerboardApp {
         200,
         {
           ok: true,
-          service: 'fixerboard',
+          service: 'offclock',
           version: this.config.version,
           time: iso(this.board.nowMs()),
           contextEnabled: this.context.enabled,
@@ -726,7 +735,7 @@ export class FixerboardApp {
           skillDir: this.config.skillDir,
           installerPath,
           installDryRunCommand: `node ${shellQuote(installerPath)} --dry-run`,
-          installTargetCommandTemplate: `node ${shellQuote(installerPath)} --target <your-harness-skills-dir>/fixerboard`,
+          installTargetCommandTemplate: `node ${shellQuote(installerPath)} --target <your-harness-skills-dir>/offclock`,
           limits: {
             maxBodyBytes: MAX_BODY_BYTES,
             contextMaxBytes: this.config.contextMaxBytes,

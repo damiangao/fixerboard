@@ -11,11 +11,12 @@ function sha256Hex(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-const envToken = process.env.FIXERBOARD_ADMIN_TOKEN;
+// The OFFCLOCK_* name wins; the earlier FIXERBOARD_* name still works.
+const envToken = process.env.OFFCLOCK_ADMIN_TOKEN || process.env.FIXERBOARD_ADMIN_TOKEN;
 if (envToken !== undefined && envToken !== '') {
   if (envToken.length < MIN_LENGTH || envToken.length > MAX_LENGTH) {
     console.error(
-      `FIXERBOARD_ADMIN_TOKEN must be between ${MIN_LENGTH} and ${MAX_LENGTH} characters.`,
+      `OFFCLOCK_ADMIN_TOKEN must be between ${MIN_LENGTH} and ${MAX_LENGTH} characters.`,
     );
     process.exit(1);
   }
@@ -23,17 +24,28 @@ if (envToken !== undefined && envToken !== '') {
   process.exit(0);
 }
 
-const dataDir = path.resolve(process.env.FIXERBOARD_DATA_DIR?.trim() || path.join(process.cwd(), '.fixerboard'));
+const dataDir = path.resolve(
+  process.env.OFFCLOCK_DATA_DIR?.trim() ||
+    process.env.FIXERBOARD_DATA_DIR?.trim() ||
+    (existsSync(path.join(process.cwd(), '.offclock'))
+      ? path.join(process.cwd(), '.offclock')
+      : existsSync(path.join(process.cwd(), '.fixerboard'))
+        ? path.join(process.cwd(), '.fixerboard')
+        : path.join(process.cwd(), '.offclock')),
+);
 const tokenFile = path.join(dataDir, 'admin-token');
-const dbFile = path.join(dataDir, 'fixerboard.sqlite');
+// Prefer the new database name; fall back to the pre-rename file.
+const dbFile = existsSync(path.join(dataDir, 'offclock.sqlite'))
+  ? path.join(dataDir, 'offclock.sqlite')
+  : path.join(dataDir, 'fixerboard.sqlite');
 
 if (!existsSync(tokenFile)) {
   console.error(
     [
       'No generated admin token file was found.',
       `Expected: ${tokenFile}`,
-      'Start the board once without FIXERBOARD_ADMIN_TOKEN to generate a local token,',
-      'or set FIXERBOARD_ADMIN_TOKEN when starting the server and retrieve it from your environment.',
+      'Start the board once without OFFCLOCK_ADMIN_TOKEN to generate a local token,',
+      'or set OFFCLOCK_ADMIN_TOKEN when starting the server and retrieve it from your environment.',
     ].join('\n'),
   );
   process.exit(1);
@@ -63,7 +75,7 @@ try {
 const token = readFileSync(tokenFile, 'utf8').trim();
 if (!token || !storedHash || sha256Hex(token) !== storedHash) {
   console.error(
-    'The local admin-token file does not match the database hash (the token may have been overridden by FIXERBOARD_ADMIN_TOKEN or corrupted). Restart the server without FIXERBOARD_ADMIN_TOKEN to generate a fresh token, or start with FIXERBOARD_ADMIN_TOKEN and read it from the environment.',
+    'The local admin-token file does not match the database hash (the token may have been overridden by OFFCLOCK_ADMIN_TOKEN or corrupted). Restart the server without OFFCLOCK_ADMIN_TOKEN to generate a fresh token, or start with OFFCLOCK_ADMIN_TOKEN and read it from the environment.',
   );
   process.exit(1);
 }

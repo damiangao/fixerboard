@@ -836,7 +836,7 @@ export class WeixinBridgeService {
           toUserId: row.owner_user_id,
           text,
           ...(row.context_token ? { contextToken: row.context_token } : {}),
-          clientId: `fixerboard-${message.id}`,
+          clientId: `offclock-${message.id}`,
           signal: runtime.controller.signal,
           timeoutMs: this.timeoutMs,
         });

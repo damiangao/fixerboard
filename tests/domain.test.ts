@@ -34,7 +34,7 @@ async function expectHttpErrorAsync(fn: () => Promise<unknown>, status: number, 
 }
 
 test('admin bootstrap hashes env tokens and persists generated local token files with 0600', () => {
-  const dataDir = makeTempDir('fixerboard-auth-');
+  const dataDir = makeTempDir('offclock-auth-');
   try {
     const store = new BoardStore(dataDir);
     const info = ensureAdminToken(store, dataDir, TEST_ADMIN_TOKEN);
@@ -48,7 +48,7 @@ test('admin bootstrap hashes env tokens and persists generated local token files
     assert.equal(service.authenticate('not-the-token'), null);
     store.close();
 
-    const generatedDir = makeTempDir('fixerboard-generated-');
+    const generatedDir = makeTempDir('offclock-generated-');
     try {
       const generatedStore = new BoardStore(generatedDir);
       const generatedInfo = ensureAdminToken(generatedStore, generatedDir, undefined);
@@ -57,7 +57,7 @@ test('admin bootstrap hashes env tokens and persists generated local token files
       assert.equal(generatedInfo.tokenFile, tokenFile);
       assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
       const rawToken = readFileSync(tokenFile, 'utf8').trim();
-      assert.ok(rawToken.startsWith('fb_admin_'));
+      assert.ok(rawToken.startsWith('offclock_admin_'));
       assert.equal(JSON.stringify(generatedInfo).includes(rawToken), false);
       const generatedService = new BoardService(generatedStore);
       assert.equal(generatedService.authenticate(rawToken)?.kind, 'admin');
@@ -84,10 +84,10 @@ test('agent registration generates tokens once, never returns existing tokens by
   t.after(() => domain.cleanup());
 
   const first = domain.service.registerAgent(domain.admin, { name: 'researcher', role: 'analyst', description: 'reads docs' });
-  assert.ok(first.token.startsWith('fb_agent_'));
+  assert.ok(first.token.startsWith('offclock_agent_'));
   assert.equal(first.agent.name, 'researcher');
   assert.equal('token' in first.agent, false);
-  const dbPath = path.join(domain.dataDir, 'fixerboard.sqlite');
+  const dbPath = path.join(domain.dataDir, 'offclock.sqlite');
   const walPath = `${dbPath}-wal`;
   const data = Buffer.concat([readFileSync(dbPath), existsSync(walPath) ? readFileSync(walPath) : Buffer.alloc(0)]);
   assert.equal(data.includes(first.token), false, 'raw agent token must not be stored in SQLite or its WAL');
@@ -128,7 +128,7 @@ test('task claims are exclusive and per-claim lease tokens fence stale workers, 
   const claim1 = service.claimTask(alice.actor, task.id, { leaseSeconds: 10 });
   assert.equal(claim1.task.status, 'in_progress');
   assert.equal(claim1.lease.generation, 1);
-  assert.match(claim1.lease.token, /^fb_lease_/);
+  assert.match(claim1.lease.token, /^offclock_lease_/);
   assert.equal(claim1.task.leaseActive, true);
   assert.equal(JSON.stringify(claim1.task).includes(claim1.lease.token), false, 'lease token must not appear on task reads');
 
