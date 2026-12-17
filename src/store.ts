@@ -302,8 +302,6 @@ export const DEFAULT_WORKSPACE_ID = 'default';
 export const DEFAULT_WORKSPACE_NAME = 'Default';
 /** Explicit REST/MCP targeting header. Absent = default (legacy) workspace. */
 export const WORKSPACE_HEADER_NAME = 'x-offclock-workspace';
-// Legacy header name from before the rename; accepted as a fallback.
-export const LEGACY_WORKSPACE_HEADER_NAME = 'x-fixerboard-workspace';
 export const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 export interface WorkspaceMeta {
@@ -321,31 +319,10 @@ export interface WorkspaceInit {
 }
 
 export const DEFAULT_DB_FILE_NAME = 'offclock.sqlite';
-export const LEGACY_DB_FILE_NAME = 'fixerboard.sqlite';
-
-/**
- * Resolve the database path on disk. Databases are never renamed at
- * startup: when only the pre-rename file exists, SQLite opens that
- * path in place (including its WAL), so un-checkpointed data stays
- * visible and concurrent processes keep working. New installs create
- * the new file name. Two different database files in one directory
- * are ambiguous and are refused instead of silently picking one.
- */
+/** Resolve the database path on disk (fresh installs use the new name). */
 export function resolveDbPath(dataDir: string, dbFileName: string = DEFAULT_DB_FILE_NAME): string {
   if (dataDir === ':memory:') return ':memory:';
-  const nextPath = path.join(dataDir, dbFileName);
-  if (dbFileName !== DEFAULT_DB_FILE_NAME) return nextPath;
-  const legacyPath = path.join(dataDir, LEGACY_DB_FILE_NAME);
-  const hasNext = existsSync(nextPath);
-  const hasLegacy = existsSync(legacyPath);
-  if (hasNext && hasLegacy) {
-    throw new Error(
-      `Both ${nextPath} and ${legacyPath} exist. Stop the server, back up the data directory, ` +
-        `keep the one database you want, and remove or rename the other one (or point ` +
-        `OFFCLOCK_DATA_DIR at a single database directory) before starting again.`,
-    );
-  }
-  return hasLegacy ? legacyPath : nextPath;
+  return path.join(dataDir, dbFileName);
 }
 
 export class BoardStore {

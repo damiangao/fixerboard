@@ -225,7 +225,6 @@ __marimo__/
 # offclock / Node
 node_modules/
 .offclock/
-.fixerboard/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

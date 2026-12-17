@@ -15,7 +15,6 @@ import {
   mergeChatHistory,
 } from '/chat-state.js';
 import {
-  LEGACY_LOCALE_STORAGE_KEY,
   LOCALE_STORAGE_KEY,
   formatDateTime,
   formatDuration as formatDurationForLocale,
@@ -30,7 +29,6 @@ const REFRESH_MS = REFRESH_INTERVAL_MS;
 const CHAT_POLL_MS = 2_000;
 const WEIXIN_POLL_MS = 1_500;
 const WORKSPACE_STORAGE_KEY = 'offclock_workspace';
-const LEGACY_WORKSPACE_STORAGE_KEY = 'fixerboard_workspace';
 const DEFAULT_WORKSPACE_ID = 'default';
 const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
@@ -48,7 +46,7 @@ const PRIORITY_WEIGHT = { high: 0, normal: 1, low: 2 };
 
 function readStoredLocale() {
   try {
-    return localStorage.getItem(LOCALE_STORAGE_KEY) ?? localStorage.getItem(LEGACY_LOCALE_STORAGE_KEY);
+    return localStorage.getItem(LOCALE_STORAGE_KEY);
   } catch {
     return null;
   }
@@ -66,7 +64,7 @@ function browserLanguages() {
 
 function readStoredWorkspaceId() {
   try {
-    const stored = localStorage.getItem(WORKSPACE_STORAGE_KEY) ?? localStorage.getItem(LEGACY_WORKSPACE_STORAGE_KEY);
+    const stored = localStorage.getItem(WORKSPACE_STORAGE_KEY);
     return stored && WORKSPACE_ID_PATTERN.test(stored) ? stored : DEFAULT_WORKSPACE_ID;
   } catch {
     return DEFAULT_WORKSPACE_ID;
@@ -602,9 +600,6 @@ function switchWorkspace(workspaceId) {
   if (!workspaceId || !WORKSPACE_ID_PATTERN.test(workspaceId) || workspaceId === state.workspaceId) return;
   state.workspaceId = workspaceId;
   try {
-    // Always drop the legacy key too, otherwise a stored legacy
-    // selection would resurface as the active space after refresh.
-    localStorage.removeItem(LEGACY_WORKSPACE_STORAGE_KEY);
     if (workspaceId === DEFAULT_WORKSPACE_ID) localStorage.removeItem(WORKSPACE_STORAGE_KEY);
     else localStorage.setItem(WORKSPACE_STORAGE_KEY, workspaceId);
   } catch {

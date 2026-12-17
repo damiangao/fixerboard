@@ -659,37 +659,6 @@ test('workspace selectors wire per-space requests, keep default reachable before
   assert.match(app, /function switchWorkspace\(workspaceId\)/);
   assert.match(app, /clearSession\(\);\n\s*void boot\(\);/);
 
-  // Switching back to the default workspace must also drop the legacy
-  // storage key, otherwise a pre-rename selection resurfaces on refresh.
-  const switchStart = app.indexOf('function switchWorkspace(workspaceId)');
-  const bootAt = app.indexOf('void boot();', switchStart);
-  const switchEnd = bootAt >= 0 ? bootAt + 'void boot();'.length + 2 : -1;
-  assert.ok(switchStart >= 0 && switchEnd > switchStart, 'could not slice switchWorkspace');
-  const storage = new Map([['fixerboard_workspace', 'second']]);
-  const switchFns = runInNewContext(
-    [
-      "const DEFAULT_WORKSPACE_ID = 'default';",
-      "const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;",
-      "const WORKSPACE_STORAGE_KEY = 'offclock_workspace';",
-      "const LEGACY_WORKSPACE_STORAGE_KEY = 'fixerboard_workspace';",
-      'const state = { workspaceId: "second" };',
-      app.slice(switchStart, switchEnd),
-      '({ switchWorkspace })',
-    ].join('\n'),
-    {
-      syncWorkspaceSelectors: () => {},
-      clearSession: () => {},
-      boot: () => {},
-      localStorage: {
-        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
-        setItem: (k, v) => storage.set(k, v),
-        removeItem: (k) => storage.delete(k),
-      },
-    },
-  );
-  switchFns.switchWorkspace('default');
-  assert.equal(storage.has('fixerboard_workspace'), false);
-  assert.equal(storage.has('offclock_workspace'), false);
 
   // A workspace switch re-runs boot(); static event handlers must not stack.
   const bindStart = app.indexOf('let staticEventsBound = false;');

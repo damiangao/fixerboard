@@ -6,11 +6,8 @@ import {
   AccountService,
   ensureAdminToken,
   readCookie,
-  serializeClearLegacySessionCookie,
   serializeClearSessionCookie,
   serializeSessionCookie,
-  LEGACY_SESSION_COOKIE_NAME,
-  LEGACY_SESSION_HEADER_NAME,
   SESSION_COOKIE_NAME,
   SESSION_HEADER_NAME,
 } from './auth.ts';
@@ -29,7 +26,7 @@ import {
 import { ContextService } from './context.ts';
 import { HttpError, conflict, forbidden, isHttpError, unauthorized, validationError } from './errors.ts';
 import { OffclockService } from './offclock.ts';
-import { BoardStore, DEFAULT_WORKSPACE_ID, LEGACY_WORKSPACE_HEADER_NAME, WORKSPACE_HEADER_NAME } from './store.ts';
+import { BoardStore, DEFAULT_WORKSPACE_ID, WORKSPACE_HEADER_NAME } from './store.ts';
 import type { WorkspaceMeta } from './store.ts';
 import {
   assertWorkspaceDbFileAbsent,
@@ -354,7 +351,7 @@ export class OffclockApp {
   }
 
   private workspaceIdFromRequest(req: IncomingMessage): string {
-    const raw = this.headerValue(req, WORKSPACE_HEADER_NAME) ?? this.headerValue(req, LEGACY_WORKSPACE_HEADER_NAME);
+    const raw = this.headerValue(req, WORKSPACE_HEADER_NAME);
     if (raw === undefined) return DEFAULT_WORKSPACE_ID;
     const workspaceId = raw.trim();
     if (!isValidWorkspaceId(workspaceId)) {
@@ -515,16 +512,14 @@ export class OffclockApp {
       if (!actor) throw unauthorized();
       return { actor, session: null, viaCookie: false };
     }
-    const cookieToken =
-      readCookie(req.headers.cookie, SESSION_COOKIE_NAME) ??
-      readCookie(req.headers.cookie, LEGACY_SESSION_COOKIE_NAME);
+    const cookieToken = readCookie(req.headers.cookie, SESSION_COOKIE_NAME);
     if (!cookieToken) {
       if (options.required) throw unauthorized('Missing session cookie or bearer token');
       return null;
     }
     const result = runtime.accounts.authenticateSession(cookieToken);
     if (!result) throw unauthorized('Invalid or expired session');
-    const rawHeader = req.headers[SESSION_HEADER_NAME] ?? req.headers[LEGACY_SESSION_HEADER_NAME];
+    const rawHeader = req.headers[SESSION_HEADER_NAME];
     const headerSessionId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
     if (headerSessionId !== undefined && headerSessionId !== '' && headerSessionId !== result.session.id) {
       throw new HttpError(401, 'session_changed', 'Session changed in another tab; reload to continue');
@@ -649,7 +644,7 @@ export class OffclockApp {
     status: number,
     body: unknown,
     actor: Actor | null = null,
-    headers: Record<string, string | string[]> = {},
+    headers: Record<string, string> = {},
     runtime: WorkspaceRuntime = this.defaultRuntime,
   ): void {
     if (res.writableEnded || res.destroyed) return;
@@ -775,7 +770,7 @@ export class OffclockApp {
       status: number,
       body: unknown,
       actor: Actor | null = null,
-      headers: Record<string, string | string[]> = {},
+      headers: Record<string, string> = {},
     ): void => this.sendJson(res, status, body, actor, headers, rt);
     const rawUrl = req.url ?? '/';
     let url: URL;
@@ -822,7 +817,7 @@ export class OffclockApp {
           member: result.member,
         },
         null,
-        { 'Set-Cookie': [cookie, serializeClearLegacySessionCookie(this.requestIsSecure(req))] },
+        { 'Set-Cookie': cookie },
       );
       return;
     }
@@ -855,7 +850,7 @@ export class OffclockApp {
           session: result.session,
         },
         null,
-        { 'Set-Cookie': [cookie, serializeClearLegacySessionCookie(this.requestIsSecure(req))] },
+        { 'Set-Cookie': cookie },
       );
       return;
     }
@@ -863,34 +858,27 @@ export class OffclockApp {
     if (pathname === '/api/auth/logout') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       this.assertSameOrigin(req);
-      // Revoke every session cookie the browser still holds (new and
-      // legacy names) so a pre-rename session cannot resurface after
-      // logout when both cookies are present.
-      const cookieTokens = [
-        readCookie(req.headers.cookie, SESSION_COOKIE_NAME),
-        readCookie(req.headers.cookie, LEGACY_SESSION_COOKIE_NAME),
-      ].filter((token): token is string => token !== null && token !== '');
+      // The browser sends the current session id in the session header;
+      // check it once against the cookie session before revoking, so a
+      // stale tab cannot log out (or act as) a newer sign-in.
+      const cookieToken = readCookie(req.headers.cookie, SESSION_COOKIE_NAME);
       let revoked = false;
-      for (const cookieToken of new Set(cookieTokens)) {
+      if (cookieToken) {
         const current = rt.accounts.authenticateSession(cookieToken);
-        if (!current) continue;
-        const rawHeader = req.headers[SESSION_HEADER_NAME] ?? req.headers[LEGACY_SESSION_HEADER_NAME];
-        const headerSessionId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-        if (headerSessionId !== undefined && headerSessionId !== '' && headerSessionId !== current.session.id) {
-          throw new HttpError(401, 'session_changed', 'Session changed in another tab; reload to continue');
+        if (current) {
+          const rawHeader = req.headers[SESSION_HEADER_NAME];
+          const headerSessionId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+          if (headerSessionId !== undefined && headerSessionId !== '' && headerSessionId !== current.session.id) {
+            throw new HttpError(401, 'session_changed', 'Session changed in another tab; reload to continue');
+          }
+          revoked = rt.accounts.logout(cookieToken);
         }
-        revoked = rt.accounts.logout(cookieToken) || revoked;
       }
       sendJson(
         200,
         { ok: true, revoked },
         null,
-        {
-          'Set-Cookie': [
-            serializeClearSessionCookie(this.requestIsSecure(req)),
-            serializeClearLegacySessionCookie(this.requestIsSecure(req)),
-          ],
-        },
+        { 'Set-Cookie': serializeClearSessionCookie(this.requestIsSecure(req)) },
       );
       return;
     }
@@ -898,9 +886,7 @@ export class OffclockApp {
     if (pathname === '/api/auth/session') {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
       const hasAuth =
-        Boolean(req.headers.authorization) ||
-        readCookie(req.headers.cookie, SESSION_COOKIE_NAME) !== null ||
-        readCookie(req.headers.cookie, LEGACY_SESSION_COOKIE_NAME) !== null;
+        Boolean(req.headers.authorization) || readCookie(req.headers.cookie, SESSION_COOKIE_NAME) !== null;
       if (!hasAuth) {
         sendJson(200, this.unauthenticatedAuthState(rt, req));
         return;

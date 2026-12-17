@@ -159,8 +159,7 @@ async function main() {
     return;
   }
 
-  // Shared with the server: OFFCLOCK_* wins, legacy names and an
-  // existing ./.fixerboard board keep working, ambiguity is an error.
+  // Shared with the server: OFFCLOCK_DATA_DIR, else ./.offclock.
   const dataDir = resolveDataDir(process.env);
   let store;
   try {

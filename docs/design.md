@@ -84,7 +84,7 @@ Schema is created idempotently with `CREATE TABLE IF NOT EXISTS` on startup. The
 | `context_snapshots` | autoincrement `id`, `(agent_id, path, version)` unique, `hash`, `content`, `size`, `is_deleted`, `created_at` | Immutable acknowledged content/tombstones; retained indefinitely. |
 | `context_pending` | `(agent_id, path)` PK, `kind` (`content`/`deleted`), `hash`, `content`, `size`, `base_version`, `forced`, `created_at` | Only the latest unacknowledged delivery. Replaced on each read. |
 
-SQLite pragmas: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`, `synchronous=NORMAL`. Data directory is created with mode `0700` if missing (an existing directory's permissions are not changed). Each workspace has its own SQLite file (default: `offclock.sqlite` for new installs, or a pre-existing `fixerboard.sqlite` opened in place and never renamed; others: `workspaces/<id>.sqlite`, plus their WAL/SHM sidecars), so all tables above — including `users`, `sessions`, `agents`, `events`, and `weixin_bridge` — are instantiated per workspace and never shared. Back up the whole data directory.
+SQLite pragmas: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`, `synchronous=NORMAL`. Data directory is created with mode `0700` if missing (an existing directory's permissions are not changed). Each workspace has its own SQLite file (default: `offclock.sqlite`; others: `workspaces/<id>.sqlite`, plus their WAL/SHM sidecars), so all tables above — including `users`, `sessions`, `agents`, `events`, and `weixin_bridge` — are instantiated per workspace and never shared. Back up the whole data directory.
 
 ## 3. Authentication and authorization
 
