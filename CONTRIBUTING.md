@@ -1,6 +1,6 @@
 # Contributing to offclock
 
-Thanks for considering a contribution. offclock is a self-hosted task board for people and AI agents. The application, package, browser UI, and environment variables still use the earlier name **Fixerboard**; both names refer to the same project.
+Thanks for considering a contribution. offclock is a self-hosted task board for people and AI agents.
 
 New to the project? Start with [README.md](README.md) or [README.zh-CN.md](README.zh-CN.md).
 
@@ -48,7 +48,7 @@ Use `damiangao/agent-task-board-multi` for application code, tests, and design d
    - Code, tests, design docs: base `damiangao/agent-task-board-multi`; compare `<your-username>:feat/short-description`.
    - Repository-level docs: base `main`; compare `<your-username>:docs/short-description`.
 
-GitHub may default a new PR's base to `main`. Change it before submitting. A PR description should cover what changed and why, how it was tested (commands and manual checks), any migration or compatibility notes, and known gaps. Do not commit `.fixerboard/`, `node_modules/`, generated tokens, `.env`, or machine-specific absolute paths. There is no PR template yet; a concise, factual description is enough.
+GitHub may default a new PR's base to `main`. Change it before submitting. A PR description should cover what changed and why, how it was tested (commands and manual checks), any migration or compatibility notes, and known gaps. Do not commit `.offclock/`, `node_modules/`, generated tokens, `.env`, or machine-specific absolute paths. There is no PR template yet; a concise, factual description is enough.
 
 Keep pull requests focused. Separate refactors from behavior changes, and mention follow-up work instead of silently expanding scope.
 
@@ -76,21 +76,21 @@ npm ci
 ### Run the board safely
 
 ```bash
-FIXERBOARD_WORKSPACE_ROOT="$PWD" npm start
+OFFCLOCK_WORKSPACE_ROOT="$PWD" npm start
 ```
 
-- The default URL is <http://127.0.0.1:4317>. The server binds only to loopback by default and stores state in `./.fixerboard/` (SQLite database, WAL/SHM files, and the generated admin token).
-- `FIXERBOARD_WORKSPACE_ROOT` is optional and enables context sync for that directory. Omit it to run without context sync.
+- The default URL is <http://127.0.0.1:4317>. The server binds only to loopback by default and stores state in `./.offclock/` (SQLite database, WAL/SHM files, and the generated admin token).
+- `OFFCLOCK_WORKSPACE_ROOT` is optional and enables context sync for that directory. Omit it to run without context sync.
 - For an isolated run that does not touch existing data or the default port:
 
   ```bash
-  FIXERBOARD_DATA_DIR="$(mktemp -d)" FIXERBOARD_PORT=4318 npm start
+  OFFCLOCK_DATA_DIR="$(mktemp -d)" OFFCLOCK_PORT=4318 npm start
   ```
 
-  `FIXERBOARD_PORT=0` selects an ephemeral loopback port and logs the URL. Remove the temporary data directory when finished.
+  `OFFCLOCK_PORT=0` selects an ephemeral loopback port and logs the URL. Remove the temporary data directory when finished.
 - `npm run dev` starts with `node --watch`. `npm start` does not auto-load `.env`; export variables or use `node --env-file=.env src/server.ts`.
-- Do not point your dev server or tests at someone else's `.fixerboard` data directory or a live board. Do not connect the real WeChat bridge during development, and do not send real mail, chat, or WeChat messages as part of manual verification; use a temporary board or the test fixtures.
-- The server has no built-in TLS. Binding a non-loopback host requires `FIXERBOARD_ALLOW_REMOTE=1` and should sit behind a TLS reverse proxy. Agents and tests should use loopback URLs.
+- Do not point your dev server or tests at someone else's `.offclock` data directory or a live board. Do not connect the real WeChat bridge during development, and do not send real mail, chat, or WeChat messages as part of manual verification; use a temporary board or the test fixtures.
+- The server has no built-in TLS. Binding a non-loopback host requires `OFFCLOCK_ALLOW_REMOTE=1` and should sit behind a TLS reverse proxy. Agents and tests should use loopback URLs.
 
 ### First admin and verification
 
@@ -101,7 +101,7 @@ FIXERBOARD_WORKSPACE_ROOT="$PWD" npm start
   npm run --silent bootstrap-admin
   ```
 
-  Use `-- --username <name>` to pass the username; piped stdin also works for local scripts. The CLI respects `FIXERBOARD_DATA_DIR` and refuses to overwrite an existing admin. See `node scripts/bootstrap-admin.mjs --help`.
+  Use `-- --username <name>` to pass the username; piped stdin also works for local scripts. The CLI respects `OFFCLOCK_DATA_DIR` and refuses to overwrite an existing admin. See `node scripts/bootstrap-admin.mjs --help`.
 
 - **Health check:**
 
@@ -109,9 +109,9 @@ FIXERBOARD_WORKSPACE_ROOT="$PWD" npm start
   curl -fsS http://127.0.0.1:4317/api/health
   ```
 
-  A healthy baseline server returns `{"ok":true,"service":"fixerboard","version":"0.1.0","time":"...","contextEnabled":true}` (with `contextEnabled:false` when context sync is disabled).
+  A healthy baseline server returns `{"ok":true,"service":"offclock","version":"0.1.0","time":"...","contextEnabled":true}` (with `contextEnabled:false` when context sync is disabled).
 
-- **Optional first-login smoke check on a fresh temporary board:** with the server running on `127.0.0.1:4317` and a temporary `FIXERBOARD_DATA_DIR`, this creates the first admin and verifies the session cookie:
+- **Optional first-login smoke check on a fresh temporary board:** with the server running on `127.0.0.1:4317` and a temporary `OFFCLOCK_DATA_DIR`, this creates the first admin and verifies the session cookie:
 
   ```bash
   COOKIE_JAR="$(mktemp)"
@@ -125,9 +125,9 @@ FIXERBOARD_WORKSPACE_ROOT="$PWD" npm start
 
   The second response reports `"actor":{"kind":"admin",...}` and `"capabilities":{"admin":true,...}`. This only works when no admin exists yet and the request is loopback/same-origin; never run it against real data. Remove `"$COOKIE_JAR"` when done.
 
-- **Admin bearer token (API/MCP scripts only):** `npm run --silent token` prints the active token to stdout; `FIXERBOARD_ADMIN_TOKEN` overrides it on startup (16–512 characters). The browser never uses bearer tokens. Never print tokens in logs, paste them into URLs, or commit them. Newly generated admin tokens are written to `<dataDir>/admin-token` with mode `0600`; only hashes are stored in SQLite.
+- **Admin bearer token (API/MCP scripts only):** `npm run --silent token` prints the active token to stdout; `OFFCLOCK_ADMIN_TOKEN` overrides it on startup (16–512 characters). The browser never uses bearer tokens. Never print tokens in logs, paste them into URLs, or commit them. Newly generated admin tokens are written to `<dataDir>/admin-token` with mode `0600`; only hashes are stored in SQLite.
 
-- **Agent MCP smoke check (optional):** sign in as admin, open **Agents & Mail → + Register agent**, copy the one-time token, and point an MCP client at `node <absolute-path>/src/mcp-server.ts` with `FIXERBOARD_BOARD_URL` and `FIXERBOARD_AGENT_TOKEN`. See [README: Connect an agent](README.md#connect-an-agent) and the [agent skill](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/skills/fixerboard/SKILL.md).
+- **Agent MCP smoke check (optional):** sign in as admin, open **Agents & Mail → + Register agent**, copy the one-time token, and point an MCP client at `node <absolute-path>/src/mcp-server.ts` with `OFFCLOCK_BOARD_URL` and `OFFCLOCK_AGENT_TOKEN`. See [README: Connect an agent](README.md#connect-an-agent) and the [agent skill](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/skills/offclock/SKILL.md).
 
 ## Tests and checks
 
@@ -141,7 +141,7 @@ git diff --check
 
 - `npm run check` runs strict TypeScript (`tsc --noEmit`) over `src/**/*.ts` and `tests/**/*.ts`. `tsconfig.json` uses `strict`, `module: NodeNext`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, and `allowImportingTsExtensions`.
 - `npm test` runs the Node test runner serially (`node --test --test-concurrency=1`), covering the TypeScript tests plus the UI helper tests (`tests/ui-*.test.mjs`).
-- Tests create isolated temporary data directories and bind ephemeral loopback ports. They do not touch `./.fixerboard`, do not send external network requests, and do not call live WeChat; the WeChat bridge tests inject a fixture `fetch`. The MCP tests spawn the real stdio bridge and drive it through the official MCP SDK against a local test server.
+- Tests create isolated temporary data directories and bind ephemeral loopback ports. They do not touch `./.offclock`, do not send external network requests, and do not call live WeChat; the WeChat bridge tests inject a fixture `fetch`. The MCP tests spawn the real stdio bridge and drive it through the official MCP SDK against a local test server.
 - `git diff --check` catches trailing whitespace and conflict markers. Run it on your final diff.
 
 ### Test files
@@ -168,7 +168,7 @@ The baseline source tree is small on purpose:
 
 | Path | Responsibility | Typical changes |
 | --- | --- | --- |
-| `src/server.ts` | Loads config, starts `FixerboardApp`, logs non-secret startup summary, handles SIGINT/SIGTERM. | Startup logging, shutdown behavior. |
+| `src/server.ts` | Loads config, starts `OffclockApp`, logs non-secret startup summary, handles SIGINT/SIGTERM. | Startup logging, shutdown behavior. |
 | `src/app.ts` | HTTP server, route dispatch, auth middleware, JSON body limit, CSP/security headers, static routes, inbox injection, request/response helpers. | New REST routes, auth checks, validation mapping, static assets. |
 | `src/config.ts` | Environment parsing and bounds, loopback/remote guard, local web-bootstrap checks, workspace root resolution. | New env vars (also add to `.env.example` and docs), startup validation. |
 | `src/store.ts` | SQLite open/pragmas, schema, reentrant `BEGIN IMMEDIATE` transaction helper, query helpers. | New tables/columns, indexes, transaction helpers. |
@@ -182,7 +182,7 @@ The baseline source tree is small on purpose:
 | `src/errors.ts`, `src/util.ts` | `HttpError` helpers and shared utilities (hashing, IDs, validation, canonical JSON, sleep). | Shared helpers; keep them small and focused. |
 | `public/index.html`, `public/app.js`, `public/styles.css`, `public/i18n.js`, `public/chat-state.js`, `public/task-pagination.js` | Static bilingual browser UI served with a strict CSP; no build step or framework. | UI views, DOM handlers, styling, translations, client-side state. |
 | `scripts/bootstrap-admin.mjs`, `scripts/show-admin-token.mjs`, `scripts/install-skill.mjs` | Local admin bootstrap/token CLIs and safe-by-default skill installer. | CLI behavior, path safety, installer guards. |
-| `skills/fixerboard/SKILL.md` | Agent playbook: task-boundary protocol, workflows, MCP/REST mapping. | Keep aligned with MCP tools and behavior changes. |
+| `skills/offclock/SKILL.md` | Agent playbook: task-boundary protocol, workflows, MCP/REST mapping. | Keep aligned with MCP tools and behavior changes. |
 | `tests/` | Node and UI helper test suites plus `tests/helpers.ts`. | Add regression/feature coverage. |
 | `docs/design.md`, `docs/references.md`, `AGENT_INSTALL.md` | Full design/API/security/limits reference, reference projects, canonical install workflow. | Update design docs with behavior, schema, API, MCP, config changes. |
 | `package.json`, `tsconfig.json`, `.env.example`, `.gitignore`, `LICENSE` | Scripts/dependencies, compiler options, environment reference, ignore rules, MIT license. | Avoid new dependencies unless clearly needed; keep docs and examples in sync. |
@@ -195,9 +195,9 @@ The baseline source tree is small on purpose:
 - **HTTP boundaries.** Add REST routes in `src/app.ts`, throw `HttpError` helpers (`validationError`, `conflict`, `forbidden`, etc.) from domain code, and return the standard error shape. Use `sendJson` so agent inbox piggybacking and `Cache-Control: no-store` stay consistent. Request body limit is 1 MiB.
 - **Security.** Never log or return raw passwords or bearer tokens; store only hashes. Browser auth uses an `HttpOnly; SameSite=Strict` cookie with same-origin checks; API/MCP uses `Authorization: Bearer`. Enforce role checks on the server. Path-based context checks are not content DLP; keep blocked paths and symlink resolution intact.
 - **Static UI and CSP.** No inline scripts or styles; render user text with DOM text nodes. Use `public/i18n.js` for every user-visible label in both languages. The UI has no framework or bundler.
-- **MCP parity.** Register new tools in `src/mcp-server.ts` and map them to existing REST routes; keep stdout for MCP framing and diagnostics on stderr. Every executed tool result should pass through the existing `callBoard`/inbox path. Update `skills/fixerboard/SKILL.md` and `docs/design.md` when tools change.
+- **MCP parity.** Register new tools in `src/mcp-server.ts` and map them to existing REST routes; keep stdout for MCP framing and diagnostics on stderr. Every executed tool result should pass through the existing `callBoard`/inbox path. Update `skills/offclock/SKILL.md` and `docs/design.md` when tools change.
 - **Docs in sync.** If behavior, an API route, a tool, or an environment variable changes, update `docs/design.md`, `README.md`, and `README.zh-CN.md` where relevant. Keep English and Chinese README commands and links aligned.
-- **No secrets or real data in commits.** Do not commit `.fixerboard/`, SQLite files, tokens, invite codes, cookies, or screenshots containing real board content.
+- **No secrets or real data in commits.** Do not commit `.offclock/`, SQLite files, tokens, invite codes, cookies, or screenshots containing real board content.
 
 ## First change example
 
@@ -230,7 +230,7 @@ Here is a small, concrete change to practice the full loop from baseline branch 
 
 4. **MCP parity (optional but recommended) — `src/mcp-server.ts`.** In the `list_tasks` tool, add `priority: priorityEnum.optional().describe('Filter by priority')` to `inputSchema`, then pass `priority: args.priority` in the `callBoard('GET', '/api/tasks', { query: ... })` call. `priorityEnum` (`low`, `normal`, `high`) is already defined in `register()`.
 
-5. **Docs — `docs/design.md`.** Add `priority` to the `GET /api/tasks` query documentation in the REST table (section 9), and update the `list_tasks` notes/tool mapping (section 10) if you added MCP parity. If you changed the agent skill behavior, update `skills/fixerboard/SKILL.md` too.
+5. **Docs — `docs/design.md`.** Add `priority` to the `GET /api/tasks` query documentation in the REST table (section 9), and update the `list_tasks` notes/tool mapping (section 10) if you added MCP parity. If you changed the agent skill behavior, update `skills/offclock/SKILL.md` too.
 
 6. **Tests.**
    - In `tests/domain.test.ts`, add a test using `makeDomain` from `tests/helpers.ts` that creates a high-priority task and a normal task, asserts `service.listTasks(admin, { priority: 'high' })` returns only the high-priority task, and asserts an invalid value such as `'urgent'` throws `400 validation_error` (use the existing `expectHttpError` helper).
