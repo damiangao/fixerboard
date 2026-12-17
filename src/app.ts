@@ -58,7 +58,7 @@ const STATIC_FILES: Record<string, { file: string; contentType: string }> = {
   '/favicon.svg': { file: 'favicon.svg', contentType: 'image/svg+xml; charset=utf-8' },
 };
 
-export interface FixerboardAppOptions {
+export interface OffclockAppOptions {
   config: BoardConfig;
   now?: () => number;
   logError?: (error: unknown) => void;
@@ -85,7 +85,7 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-export class FixerboardApp {
+export class OffclockApp {
   readonly config: BoardConfig;
   readonly store: BoardStore;
   readonly board: BoardService;
@@ -112,9 +112,9 @@ export class FixerboardApp {
   private activeHandlers = 0;
   private drainWaiters: Array<() => void> = [];
 
-  constructor(options: FixerboardAppOptions) {
+  constructor(options: OffclockAppOptions) {
     this.config = options.config;
-    this.logError = options.logError ?? ((error) => console.error('[fixerboard] Unexpected error:', error));
+    this.logError = options.logError ?? ((error) => console.error('[offclock] Unexpected error:', error));
     this.nowFn = options.now ?? (() => Date.now());
     this.runtimeParams = {
       dataDir: this.config.dataDir,
@@ -461,7 +461,7 @@ export class FixerboardApp {
     };
     // Resolve the target workspace before routing. No header means the
     // default (V1) workspace, exactly as legacy clients expect; an explicit
-    // x-fixerboard-workspace header selects that workspace's dedicated
+    // x-offclock-workspace header selects that workspace's dedicated
     // store set. Unknown ids fail here with 404 workspace_not_found.
     let runtime: WorkspaceRuntime | null = null;
     try {
@@ -858,6 +858,9 @@ export class FixerboardApp {
     if (pathname === '/api/auth/logout') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       this.assertSameOrigin(req);
+      // The browser sends the current session id in the session header;
+      // check it once against the cookie session before revoking, so a
+      // stale tab cannot log out (or act as) a newer sign-in.
       const cookieToken = readCookie(req.headers.cookie, SESSION_COOKIE_NAME);
       let revoked = false;
       if (cookieToken) {
@@ -882,7 +885,8 @@ export class FixerboardApp {
 
     if (pathname === '/api/auth/session') {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
-      const hasAuth = Boolean(req.headers.authorization) || readCookie(req.headers.cookie, SESSION_COOKIE_NAME) !== null;
+      const hasAuth =
+        Boolean(req.headers.authorization) || readCookie(req.headers.cookie, SESSION_COOKIE_NAME) !== null;
       if (!hasAuth) {
         sendJson(200, this.unauthenticatedAuthState(rt, req));
         return;
@@ -920,7 +924,7 @@ export class FixerboardApp {
         200,
         {
           ok: true,
-          service: 'fixerboard',
+          service: 'offclock',
           version: this.config.version,
           time: iso(rt.board.nowMs()),
           contextEnabled: rt.context.enabled,
@@ -1050,7 +1054,7 @@ export class FixerboardApp {
           skillDir: this.config.skillDir,
           installerPath,
           installDryRunCommand: `node ${shellQuote(installerPath)} --dry-run`,
-          installTargetCommandTemplate: `node ${shellQuote(installerPath)} --target <your-harness-skills-dir>/fixerboard`,
+          installTargetCommandTemplate: `node ${shellQuote(installerPath)} --target <your-harness-skills-dir>/offclock`,
           limits: {
             maxBodyBytes: MAX_BODY_BYTES,
             contextMaxBytes: this.config.contextMaxBytes,

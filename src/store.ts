@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS settings (
 -- V2 Step A board-workspace catalog. The default (V1) workspace row is
 -- inserted idempotently by BoardStore so an existing V1 database keeps
 -- working with no data move; each additional workspace also records its
--- own row in its own database. FixerboardApp reads the global catalog
+-- own row in its own database. OffclockApp reads the global catalog
 -- from the default workspace's database only.
 CREATE TABLE IF NOT EXISTS workspaces (
   id TEXT PRIMARY KEY,
@@ -301,7 +301,7 @@ export interface RunResult {
 export const DEFAULT_WORKSPACE_ID = 'default';
 export const DEFAULT_WORKSPACE_NAME = 'Default';
 /** Explicit REST/MCP targeting header. Absent = default (legacy) workspace. */
-export const WORKSPACE_HEADER_NAME = 'x-fixerboard-workspace';
+export const WORKSPACE_HEADER_NAME = 'x-offclock-workspace';
 export const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 export interface WorkspaceMeta {
@@ -318,6 +318,13 @@ export interface WorkspaceInit {
   isDefault?: boolean;
 }
 
+export const DEFAULT_DB_FILE_NAME = 'offclock.sqlite';
+/** Resolve the database path on disk (fresh installs use the new name). */
+export function resolveDbPath(dataDir: string, dbFileName: string = DEFAULT_DB_FILE_NAME): string {
+  if (dataDir === ':memory:') return ':memory:';
+  return path.join(dataDir, dbFileName);
+}
+
 export class BoardStore {
   readonly db: DatabaseSync;
   readonly dataDir: string;
@@ -325,11 +332,13 @@ export class BoardStore {
   private txDepth = 0;
   private closed = false;
 
-  constructor(dataDir: string, dbFileName = 'fixerboard.sqlite', workspace?: WorkspaceInit) {
+  constructor(dataDir: string, dbFileName: string = DEFAULT_DB_FILE_NAME, workspace?: WorkspaceInit) {
     this.dataDir = dataDir;
-    this.dbPath = dataDir === ':memory:' ? ':memory:' : path.join(dataDir, dbFileName);
     if (dataDir !== ':memory:') {
       mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    }
+    this.dbPath = resolveDbPath(dataDir, dbFileName);
+    if (dataDir !== ':memory:') {
       // Non-default workspaces live in a workspaces/ subdirectory of the
       // data directory; make sure its parent exists before opening SQLite.
       mkdirSync(path.dirname(this.dbPath), { recursive: true, mode: 0o700 });

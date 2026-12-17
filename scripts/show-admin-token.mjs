@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { resolveDataDir } from '../src/config.ts';
+import { resolveDbPath } from '../src/store.ts';
 
 const MIN_LENGTH = 16;
 const MAX_LENGTH = 512;
@@ -11,11 +13,11 @@ function sha256Hex(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-const envToken = process.env.FIXERBOARD_ADMIN_TOKEN;
+const envToken = process.env.OFFCLOCK_ADMIN_TOKEN;
 if (envToken !== undefined && envToken !== '') {
   if (envToken.length < MIN_LENGTH || envToken.length > MAX_LENGTH) {
     console.error(
-      `FIXERBOARD_ADMIN_TOKEN must be between ${MIN_LENGTH} and ${MAX_LENGTH} characters.`,
+      `OFFCLOCK_ADMIN_TOKEN must be between ${MIN_LENGTH} and ${MAX_LENGTH} characters.`,
     );
     process.exit(1);
   }
@@ -23,17 +25,25 @@ if (envToken !== undefined && envToken !== '') {
   process.exit(0);
 }
 
-const dataDir = path.resolve(process.env.FIXERBOARD_DATA_DIR?.trim() || path.join(process.cwd(), '.fixerboard'));
+// Shared with the server: OFFCLOCK_DATA_DIR, else ./.offclock.
+let dataDir;
+let dbFile;
+try {
+  dataDir = resolveDataDir(process.env);
+  dbFile = resolveDbPath(dataDir);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
 const tokenFile = path.join(dataDir, 'admin-token');
-const dbFile = path.join(dataDir, 'fixerboard.sqlite');
 
 if (!existsSync(tokenFile)) {
   console.error(
     [
       'No generated admin token file was found.',
       `Expected: ${tokenFile}`,
-      'Start the board once without FIXERBOARD_ADMIN_TOKEN to generate a local token,',
-      'or set FIXERBOARD_ADMIN_TOKEN when starting the server and retrieve it from your environment.',
+      'Start the board once without OFFCLOCK_ADMIN_TOKEN to generate a local token,',
+      'or set OFFCLOCK_ADMIN_TOKEN when starting the server and retrieve it from your environment.',
     ].join('\n'),
   );
   process.exit(1);
@@ -63,7 +73,7 @@ try {
 const token = readFileSync(tokenFile, 'utf8').trim();
 if (!token || !storedHash || sha256Hex(token) !== storedHash) {
   console.error(
-    'The local admin-token file does not match the database hash (the token may have been overridden by FIXERBOARD_ADMIN_TOKEN or corrupted). Restart the server without FIXERBOARD_ADMIN_TOKEN to generate a fresh token, or start with FIXERBOARD_ADMIN_TOKEN and read it from the environment.',
+    'The local admin-token file does not match the database hash (the token may have been overridden by OFFCLOCK_ADMIN_TOKEN or corrupted). Restart the server without OFFCLOCK_ADMIN_TOKEN to generate a fresh token, or start with OFFCLOCK_ADMIN_TOKEN and read it from the environment.',
   );
   process.exit(1);
 }

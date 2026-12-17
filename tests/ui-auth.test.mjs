@@ -32,11 +32,11 @@ test('web login replaces the token form with username/password, remember-me defa
 test('browser auth never caches tokens: cookie session, same-origin credentials, and stale-tab session header', async () => {
   const app = await readRepoFile('public/app.js');
   assert.doesNotMatch(app, /sessionStorage/);
-  assert.doesNotMatch(app, /SESSION_KEY|fixerboard_token/);
+  assert.doesNotMatch(app, /SESSION_KEY|offclock_token/);
   assert.doesNotMatch(app, /Authorization/);
   assert.doesNotMatch(app, /Bearer /);
   assert.match(app, /credentials: 'same-origin'/);
-  assert.match(app, /X-Fixerboard-Session/);
+  assert.match(app, /X-Offclock-Session/);
   assert.match(app, /\/api\/auth\/login/);
   assert.match(app, /\/api\/auth\/logout/);
   assert.match(app, /\/api\/auth\/accept-invite/);
@@ -48,7 +48,7 @@ test('browser auth never caches tokens: cookie session, same-origin credentials,
   assert.match(app, /openInviteMemberModal/);
   assert.match(app, /loadMembers/);
   assert.match(app, /\/api\/members/);
-  assert.match(app, /X-Fixerboard-Session/);
+  assert.match(app, /X-Offclock-Session/);
   const loginSlice = app.slice(app.indexOf("document.getElementById('login-form')"), app.indexOf('const acceptInviteForm'));
   assert.match(loginSlice, /POST', '\/api\/auth\/login'/);
   assert.match(loginSlice, /sessionHeader: false/);
@@ -654,10 +654,11 @@ test('workspace selectors wire per-space requests, keep default reachable before
   assert.match(html, /id="new-workspace-btn"/);
 
   const app = await readRepoFile('public/app.js');
-  assert.match(app, /const WORKSPACE_STORAGE_KEY = 'fixerboard_workspace'/);
-  assert.match(app, /headers\['X-Fixerboard-Workspace'\] = state\.workspaceId/);
+  assert.match(app, /const WORKSPACE_STORAGE_KEY = 'offclock_workspace'/);
+  assert.match(app, /headers\['X-Offclock-Workspace'\] = state\.workspaceId/);
   assert.match(app, /function switchWorkspace\(workspaceId\)/);
   assert.match(app, /clearSession\(\);\n\s*void boot\(\);/);
+
 
   // A workspace switch re-runs boot(); static event handlers must not stack.
   const bindStart = app.indexOf('let staticEventsBound = false;');
@@ -745,14 +746,14 @@ test('workspace selectors wire per-space requests, keep default reachable before
   }
 });
 
-test('buildMcpConfig adds FIXERBOARD_WORKSPACE only for non-default workspaces', async () => {
+test('buildMcpConfig adds OFFCLOCK_WORKSPACE only for non-default workspaces', async () => {
   const app = await readRepoFile('public/app.js');
   const start = app.indexOf('function buildMcpConfig(token)');
   const end = app.indexOf('\nasync function ensureSetup()', start);
   assert.ok(start >= 0 && end > start, 'could not slice buildMcpConfig');
   const state = {
     workspaceId: 'default',
-    setup: { mcpServerPath: '/opt/fixerboard/src/mcp-server.ts' },
+    setup: { mcpServerPath: '/opt/offclock/src/mcp-server.ts' },
   };
   const windowMock = { location: { origin: 'http://127.0.0.1:4317' } };
   const ui = runInNewContext(
@@ -761,21 +762,21 @@ test('buildMcpConfig adds FIXERBOARD_WORKSPACE only for non-default workspaces',
   );
 
   const defaultConfig = JSON.parse(JSON.stringify(ui.buildMcpConfig('token-default')));
-  assert.deepEqual(defaultConfig.mcpServers.fixerboard, {
+  assert.deepEqual(defaultConfig.mcpServers.offclock, {
     command: 'node',
-    args: ['/opt/fixerboard/src/mcp-server.ts'],
+    args: ['/opt/offclock/src/mcp-server.ts'],
     env: {
-      FIXERBOARD_BOARD_URL: 'http://127.0.0.1:4317',
-      FIXERBOARD_AGENT_TOKEN: 'token-default',
+      OFFCLOCK_BOARD_URL: 'http://127.0.0.1:4317',
+      OFFCLOCK_AGENT_TOKEN: 'token-default',
     },
   });
-  assert.equal('FIXERBOARD_WORKSPACE' in defaultConfig.mcpServers.fixerboard.env, false);
+  assert.equal('OFFCLOCK_WORKSPACE' in defaultConfig.mcpServers.offclock.env, false);
 
   state.workspaceId = 'second';
   const secondConfig = ui.buildMcpConfig('token-second');
-  assert.equal(secondConfig.mcpServers.fixerboard.env.FIXERBOARD_WORKSPACE, 'second');
-  assert.equal(secondConfig.mcpServers.fixerboard.env.FIXERBOARD_BOARD_URL, 'http://127.0.0.1:4317');
-  assert.equal(secondConfig.mcpServers.fixerboard.env.FIXERBOARD_AGENT_TOKEN, 'token-second');
+  assert.equal(secondConfig.mcpServers.offclock.env.OFFCLOCK_WORKSPACE, 'second');
+  assert.equal(secondConfig.mcpServers.offclock.env.OFFCLOCK_BOARD_URL, 'http://127.0.0.1:4317');
+  assert.equal(secondConfig.mcpServers.offclock.env.OFFCLOCK_AGENT_TOKEN, 'token-second');
 });
 
 test('creating a workspace adds it to the cached catalog before switching to it', async () => {

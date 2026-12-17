@@ -22,7 +22,7 @@ async function readRepoFile(relativePath) {
 }
 
 test('resolveInitialLocale: stored choice wins, then browser zh maps to zh, else en', () => {
-  assert.equal(LOCALE_STORAGE_KEY, 'fixerboard_locale');
+  assert.equal(LOCALE_STORAGE_KEY, 'offclock_locale');
   assert.equal(resolveInitialLocale({ stored: 'zh', browserLanguages: ['en-US'] }), 'zh');
   assert.equal(resolveInitialLocale({ stored: 'en', browserLanguages: ['zh-CN'] }), 'en');
   assert.equal(resolveInitialLocale({ stored: 'zh-TW', browserLanguages: ['en'] }), 'zh');
@@ -108,7 +108,7 @@ test('dictionary: setup view covers both languages including the WeChat verify p
 });
 
 test('dictionary: setup install prompt is bilingual, points at the GitHub guide, and carries no local path or secret', () => {
-  const rawGuide = 'https://raw.githubusercontent.com/damiangao/fixerboard/agent-install-v1/AGENT_INSTALL.md';
+  const rawGuide = 'https://raw.githubusercontent.com/damiangao/offclock/agent-install-v1/AGENT_INSTALL.md';
   for (const locale of ['en', 'zh']) {
     const prompt = t(locale, 'setup.installPrompt');
     assert.ok(prompt.includes(rawGuide), `${locale} prompt must point at the canonical GitHub guide`);
@@ -116,7 +116,7 @@ test('dictionary: setup install prompt is bilingual, points at the GitHub guide,
     assert.match(prompt, /check_in/);
     assert.doesNotMatch(prompt, /127\.0\.0\.1/, `${locale} prompt must not assume a loopback board URL`);
     assert.doesNotMatch(prompt, /\/Users\/|\/home\/|C:\\\\/, `${locale} prompt must not contain server-local paths`);
-    assert.doesNotMatch(prompt, /<AGENT_TOKEN>|FIXERBOARD_AGENT_TOKEN\s*[:=]|fb_(admin|agent)_/, `${locale} prompt must not contain a token or config value`);
+    assert.doesNotMatch(prompt, /<AGENT_TOKEN>|OFFCLOCK_AGENT_TOKEN\s*[:=]|offclock_(admin|agent)_/, `${locale} prompt must not contain a token or config value`);
   }
   assert.match(t('zh', 'setup.installPrompt'), /[\u4e00-\u9fff]/, 'zh prompt must be Chinese');
   assert.notEqual(t('en', 'setup.installPrompt'), t('zh', 'setup.installPrompt'));
@@ -128,10 +128,10 @@ test('dictionary: setup install prompt is bilingual, points at the GitHub guide,
 
 test('AGENT_INSTALL.md: canonical GitHub agent workflow, and the setup page prompt stays path-free', async () => {
   const guide = await readRepoFile('AGENT_INSTALL.md');
-  assert.match(guide, /https:\/\/github\.com\/damiangao\/fixerboard/);
+  assert.match(guide, /https:\/\/github\.com\/damiangao\/offclock/);
   assert.match(guide, /agent-install-v1/);
-  assert.match(guide, /raw\.githubusercontent\.com\/damiangao\/fixerboard\/agent-install-v1\/AGENT_INSTALL\.md/);
-  assert.match(guide, /skills\/fixerboard\/SKILL\.md/, 'clear GitHub skill location');
+  assert.match(guide, /raw\.githubusercontent\.com\/damiangao\/offclock\/agent-install-v1\/AGENT_INSTALL\.md/);
+  assert.match(guide, /skills\/offclock\/SKILL\.md/, 'clear GitHub skill location');
   assert.match(guide, /src\/mcp-server\.ts/, 'clear GitHub MCP location');
   assert.match(guide, /src\/util\.ts/);
   assert.match(guide, /scripts\/install-skill\.mjs/);
@@ -278,7 +278,7 @@ test('app.js: locale is persisted, applied to <html lang>, and re-renders withou
   assert.doesNotMatch(app, /sessionStorage|SESSION_KEY|localStorage\.setItem\([^)]*token/i, 'browser session credentials are never cached in web storage');
   assert.doesNotMatch(app, /Authorization/i, 'the browser relies on the HttpOnly cookie, not an Authorization token header');
   assert.match(app, /credentials: 'same-origin'/);
-  assert.match(app, /X-Fixerboard-Session/);
+  assert.match(app, /X-Offclock-Session/);
 });
 
 test('app.js: dynamic UI goes through the dictionary, not hard-coded English or Chinese strings', async () => {

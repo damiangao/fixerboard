@@ -222,9 +222,9 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Fixerboard / Node
+# offclock / Node
 node_modules/
-.fixerboard/
+.offclock/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

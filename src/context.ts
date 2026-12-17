@@ -12,7 +12,7 @@ import { iso, isRecord, sha256Hex } from './util.ts';
 const BLOCKED_SEGMENTS = new Set([
   '.git',
   'node_modules',
-  '.fixerboard',
+  '.offclock',
   '.ssh',
   '.aws',
   '.gnupg',
@@ -189,7 +189,7 @@ export class ContextService {
         const dataCandidates = [resolvedData, ...(realData ? [realData] : [])];
         for (const candidate of dataCandidates) {
           if (candidate === rootReal) {
-            throw new Error('FIXERBOARD_DATA_DIR must not be the same directory as FIXERBOARD_WORKSPACE_ROOT');
+            throw new Error('OFFCLOCK_DATA_DIR must not be the same directory as OFFCLOCK_WORKSPACE_ROOT');
           }
           if (candidate.startsWith(`${rootReal}${path.sep}`)) {
             this.deniedPrefixes.push(candidate);
@@ -214,7 +214,7 @@ export class ContextService {
       throw new HttpError(
         503,
         'context_disabled',
-        'Context sync is disabled. Set FIXERBOARD_WORKSPACE_ROOT on the server to enable it.',
+        'Context sync is disabled. Set OFFCLOCK_WORKSPACE_ROOT on the server to enable it.',
       );
     }
   }

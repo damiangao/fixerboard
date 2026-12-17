@@ -119,7 +119,7 @@ async function patchTaskHttp(
 }
 
 test('HTTP offclock: admin-only start/get/end, exact event boundary, pre-existing queues, persistence across restart, and stale guards', async (t) => {
-  const baseDir = makeTempDir('fixerboard-offclock-');
+  const baseDir = makeTempDir('offclock-offclock-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir });
   let current = await startTestApp(config);
@@ -400,7 +400,7 @@ test('HTTP offclock: admin-only start/get/end, exact event boundary, pre-existin
 });
 
 test('HTTP offclock duplicate start stays exclusive across two app instances sharing one data dir', async (t) => {
-  const baseDir = makeTempDir('fixerboard-offclock-multi-');
+  const baseDir = makeTempDir('offclock-offclock-multi-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir });
   const app1 = await startTestApp(config);
@@ -443,7 +443,7 @@ test('HTTP offclock duplicate start stays exclusive across two app instances sha
 });
 
 test('HTTP offclock: historical submission timestamp survives reopen/edit and a stale approve is fenced', async (t) => {
-  const baseDir = makeTempDir('fixerboard-offclock-stale-approve-');
+  const baseDir = makeTempDir('offclock-offclock-stale-approve-');
   const dataDir = path.join(baseDir, 'data');
   const running = await startTestApp(buildTestConfig({ dataDir }));
   t.after(async () => {
@@ -524,7 +524,7 @@ test('HTTP offclock: historical submission timestamp survives reopen/edit and a 
 });
 
 test('served app.js sends the displayed generation on approve and guards late offclock responses', async (t) => {
-  const baseDir = makeTempDir('fixerboard-offclock-ui-');
+  const baseDir = makeTempDir('offclock-offclock-ui-');
   const dataDir = path.join(baseDir, 'data');
   const running = await startTestApp(buildTestConfig({ dataDir }));
   t.after(async () => {
