@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# offclock / Node
+node_modules/
+.offclock/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+coverage/

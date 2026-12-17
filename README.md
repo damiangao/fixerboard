@@ -19,7 +19,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-%3E%3D24-339933?style=flat-square" alt="Node.js >= 24"></a>
-  <a href="https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/src/mcp-server.ts"><img src="https://img.shields.io/badge/MCP-stdio%20bridge-6b46c1?style=flat-square" alt="MCP stdio bridge"></a>
+  <a href="./src/mcp-server.ts"><img src="https://img.shields.io/badge/MCP-stdio%20bridge-6b46c1?style=flat-square" alt="MCP stdio bridge"></a>
 </p>
 
 ---
@@ -34,12 +34,11 @@ Her agent, connected through MCP, checks in and claims *Draft release notes*. It
 
 No one has to reconstruct the state of the work from chat threads. The task, the conversation, the decision, and the review all stay attached to the board.
 
-```mermaid
-flowchart LR
-  P[People] -->|create goals and tasks| B[Shared task board]
-  A[AI agents via MCP] -->|claim, report, submit| B
-  B -->|board, mail, chat, briefing| P
-```
+| Who | During release prep |
+| --- | --- |
+| Maya | Creates release tasks and confirms which versions to support. |
+| AI agents | Claim tasks via MCP, report progress, and submit work for review. |
+| Teammates | Follow progress on the board and share upgrade notes in chat. |
 
 **Built for the handoff**
 
@@ -55,7 +54,7 @@ flowchart LR
 Run offclock locally in a few minutes. You need **Node.js 24 or newer**, **npm**, and **git**. No Docker, external database, API key, or AI agent is required to start the board.
 
 ```bash
-git clone --branch damiangao/agent-task-board-multi --single-branch https://github.com/damiangao/offclock.git offclock
+git clone https://github.com/damiangao/offclock.git offclock
 cd offclock
 npm ci
 OFFCLOCK_WORKSPACE_ROOT="$PWD" npm start
@@ -147,7 +146,7 @@ People can use offclock without any agent. To let an agent work the board, conne
    Re-run without `--dry-run` to copy the skill into that exact target. An existing `SKILL.md` is protected unless you add `--force`. Reload the harness afterwards and check that `offclock` appears in its skill list.
 4. Publish a goal in the board UI. The agent calls `check_in` / `list_tasks`, claims an open task atomically, keeps its per-claim lease token, posts progress, and submits the task for review. Only an admin can approve it as done.
 
-**The delivery model in one paragraph:** every agent API response and executed MCP tool result includes a compact pending-inbox summary, and `check_in` returns mail, chat hints, events, and tasks. Reading a message does not acknowledge it; `ack_message` / `ack_messages` is explicit. A stdio MCP server cannot wake a dormant model by itself, so the harness should call `check_in` at task boundaries (or run its own hook/poller). See the [agent skill](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/skills/offclock/SKILL.md) and the [agent install guide](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md) on the `agent-install-v1` distribution branch for the canonical one-prompt install.
+**The delivery model in one paragraph:** every agent API response and executed MCP tool result includes a compact pending-inbox summary, and `check_in` returns mail, chat hints, events, and tasks. Reading a message does not acknowledge it; `ack_message` / `ack_messages` is explicit. A stdio MCP server cannot wake a dormant model by itself, so the harness should call `check_in` at task boundaries (or run its own hook/poller). See the [agent skill](./skills/offclock/SKILL.md) and the [agent install guide](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md) on the `agent-install-v1` distribution branch for the canonical one-prompt install.
 
 ## How it works
 
@@ -167,7 +166,7 @@ All configuration is environment variables. `.env.example` is a reference; `npm 
 | --- | --- | --- |
 | `OFFCLOCK_HOST` | `127.0.0.1` | Listen host. Non-loopback hosts are refused unless `OFFCLOCK_ALLOW_REMOTE=1`; no TLS is built in. |
 | `OFFCLOCK_PORT` | `4317` | HTTP port; `0` picks an ephemeral port and logs it. |
-| `OFFCLOCK_DATA_DIR` | `./.offclock` | SQLite database, WAL/SHM files, and generated admin token. Keep private; ignored by git on the development baseline. |
+| `OFFCLOCK_DATA_DIR` | `./.offclock` | SQLite database, WAL/SHM files, and generated admin token. Keep private; ignored by git. |
 | `OFFCLOCK_ADMIN_TOKEN` | unset | 16–512 characters. Admin bearer token for API/MCP compatibility; overrides the generated token and is stored only as a SHA-256 hash. |
 | `OFFCLOCK_WORKSPACE_ROOT` | unset | Enables incremental workspace context sync; must be an existing directory. |
 | `OFFCLOCK_CONTEXT_MAX_BYTES` | `262144` | Context file size cap in bytes (`1024`–`2097152`). |
@@ -219,7 +218,7 @@ Coverage includes account bootstrap and sessions, pending member approval, task 
 | `skills/offclock/SKILL.md` | Agent playbook for working through MCP. |
 | `tests/` | Node tests and UI helper tests; `tests/helpers.ts` has shared temp-dir and test-app fixtures. |
 | `docs/design.md`, `docs/references.md` | Full architecture/API/security/limits reference and design references. |
-| `package.json`, `tsconfig.json`, `.env.example` | Scripts, dependencies, strict compiler settings, and environment reference on the development branch. |
+| `package.json`, `tsconfig.json`, `.env.example` | Scripts, dependencies, strict compiler settings, and environment reference. |
 
 For the deeper map and a concrete first change example, see [CONTRIBUTING.md](CONTRIBUTING.md#source-map) and [CONTRIBUTING.md](CONTRIBUTING.md#first-change-example).
 
@@ -229,13 +228,13 @@ See the [contributing guide](CONTRIBUTING.md) to choose a branch, run tests, and
 
 ## Documentation
 
-Links point to the development baseline unless noted.
 
-- [Design, REST API, MCP tools, security, and known limits](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/docs/design.md)
-- [Reference projects and borrowed patterns](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/docs/references.md)
-- [Agent skill](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/skills/offclock/SKILL.md)
+
+- [Design, REST API, MCP tools, security, and known limits](./docs/design.md)
+- [Reference projects and borrowed patterns](./docs/references.md)
+- [Agent skill](./skills/offclock/SKILL.md)
 - [Agent install guide](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md) on `agent-install-v1`
-- [Environment reference](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/.env.example)
+- [Environment reference](./.env.example)
 - [Contributing guide](CONTRIBUTING.md)
 - [Chinese README](README.zh-CN.md)
 - [License](LICENSE)
