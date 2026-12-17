@@ -1,20 +1,20 @@
-# Fixerboard — agent install guide
+# offclock — agent install guide
 
-Canonical workflow for installing the Fixerboard skill and MCP bridge from
+Canonical workflow for installing the offclock skill and MCP bridge from
 GitHub into an existing agent host. The copyable prompt in the admin Skill
 setup page points here; if this file and a copyable prompt ever disagree,
 this file wins.
 
-- Repository: <https://github.com/damiangao/fixerboard>
+- Repository: <https://github.com/damiangao/offclock>
 - Branch: `agent-install-v1` (dedicated minimal distribution branch)
-- This guide: <https://raw.githubusercontent.com/damiangao/fixerboard/agent-install-v1/AGENT_INSTALL.md>
+- This guide: <https://raw.githubusercontent.com/damiangao/offclock/agent-install-v1/AGENT_INSTALL.md>
 
 ## Copyable prompt
 
 Send this to the agent that will use the board
 
 ```text
-Install Fixerboard for me from GitHub. Read and follow https://raw.githubusercontent.com/damiangao/fixerboard/agent-install-v1/AGENT_INSTALL.md completely before making any change.
+Install offclock for me from GitHub. Read and follow https://raw.githubusercontent.com/damiangao/offclock/agent-install-v1/AGENT_INSTALL.md completely before making any change.
 - If you do not know a board URL reachable from this machine, ask me for it first. Do not assume a loopback board URL when the board is on another machine.
 - Do not ask me to paste any token in chat. I will provide the agent-only token through a secure channel outside chat, or enter it directly in the host config.
 - Install into a stable separate directory. Do not overwrite or reinstall an existing install, and stop if any required file is missing.
@@ -29,7 +29,7 @@ machine-specific is decided by the agent below, on the machine doing the install
 | What | Location in `agent-install-v1` |
 | --- | --- |
 | This guide | `AGENT_INSTALL.md` |
-| Skill (agent playbook) | `skills/fixerboard/SKILL.md` |
+| Skill (agent playbook) | `skills/offclock/SKILL.md` |
 | MCP stdio bridge | `src/mcp-server.ts` (uses `src/util.ts`) |
 | Skill installer | `scripts/install-skill.mjs` |
 | Dependencies | `package.json`, `package-lock.json` |
@@ -43,12 +43,12 @@ download substitutes, guess paths, or continue with a partial install.
 
 Keep these separate; conflating them is the usual install failure.
 
-1. **Board URL** — the URL of the already-running Fixerboard REST server,
+1. **Board URL** — the URL of the already-running offclock REST server,
    *as reachable from the agent host machine*. Loopback (for example a
    `127.0.0.1` address) is only correct when the board and the agent run on
    the same machine. If the board is on another machine, ask the user for a
-   reachable board URL; a non-loopback board needs `FIXERBOARD_ALLOW_REMOTE=1`
-   behind a TLS reverse proxy (Fixerboard has no built-in TLS). Never guess a
+   reachable board URL; a non-loopback board needs `OFFCLOCK_ALLOW_REMOTE=1`
+   behind a TLS reverse proxy (offclock has no built-in TLS). Never guess a
    remote board URL, and never put credentials or a token in the URL.
 2. **Agent host** — the program that will call the MCP tools (pi, Claude
    Code, Codex, or another harness with stdio MCP support and a `SKILL.md`
@@ -72,11 +72,11 @@ bridge runs with Node's native TypeScript stripping; there is no build step.
 2. **Pick a stable, separate install directory** — a dedicated directory for
    this install only, outside any project and outside the board's data
    directory, reused on every later run. For example
-   `~/.local/share/fixerboard` on macOS/Linux. Reuse the same directory if
+   `~/.local/share/offclock` on macOS/Linux. Reuse the same directory if
    the user already has one.
 
 3. **Do not overwrite or reinstall an existing install.** If the chosen
-   directory already contains a Fixerboard checkout (for example
+   directory already contains an offclock checkout (for example
    `AGENT_INSTALL.md` and `src/mcp-server.ts`), do not clone over it or
    reinstall. Check the files in step 5, then skip to step 9 to verify the
    existing integration. Report any missing configuration without changing it.
@@ -86,13 +86,13 @@ bridge runs with Node's native TypeScript stripping; there is no build step.
 4. **Clone the distribution branch:**
 
    ```bash
-   INSTALL_DIR="$HOME/.local/share/fixerboard"
-   git clone --branch agent-install-v1 --single-branch https://github.com/damiangao/fixerboard.git "$INSTALL_DIR"
+   INSTALL_DIR="$HOME/.local/share/offclock"
+   git clone --branch agent-install-v1 --single-branch https://github.com/damiangao/offclock.git "$INSTALL_DIR"
    ```
 
 5. **Verify the checkout, then stop on absent files.** All of these must
    exist in `<install-dir>`: `package.json`, `package-lock.json`,
-   `scripts/install-skill.mjs`, `skills/fixerboard/SKILL.md`,
+   `scripts/install-skill.mjs`, `skills/offclock/SKILL.md`,
    `src/mcp-server.ts`, `src/util.ts`, `LICENSE`, `AGENT_INSTALL.md`. If any
    is missing, stop and report which one — do not proceed.
 
@@ -108,13 +108,13 @@ bridge runs with Node's native TypeScript stripping; there is no build step.
    directory. Pick the target for the host actually in use:
 
    ```bash
-   node scripts/install-skill.mjs --dry-run --target "$HOME/.pi/agent/skills/fixerboard"    # pi
-   node scripts/install-skill.mjs --dry-run --target "$HOME/.claude/skills/fixerboard"      # Claude Code
-   node scripts/install-skill.mjs --dry-run --target "$HOME/.agents/skills/fixerboard"      # Codex
+   node scripts/install-skill.mjs --dry-run --target "$HOME/.pi/agent/skills/offclock"    # pi
+   node scripts/install-skill.mjs --dry-run --target "$HOME/.claude/skills/offclock"      # Claude Code
+   node scripts/install-skill.mjs --dry-run --target "$HOME/.agents/skills/offclock"      # Codex
    ```
 
    Re-run without `--dry-run` to install. For another harness, use the
-   `fixerboard` subdirectory of its documented skills directory. The
+   `offclock` subdirectory of its documented skills directory. The
    installer only copies skill files and refuses to overwrite an existing
    `SKILL.md`; if it refuses, stop and ask the user — do not add `--force`
    unless the user explicitly approves replacing the existing skill.
@@ -127,12 +127,12 @@ bridge runs with Node's native TypeScript stripping; there is no build step.
    ```json
    {
      "mcpServers": {
-       "fixerboard": {
+       "offclock": {
          "command": "node",
          "args": ["<install-dir>/src/mcp-server.ts"],
          "env": {
-           "FIXERBOARD_BOARD_URL": "<reachable-board-url>",
-           "FIXERBOARD_AGENT_TOKEN": "<agent-only-token, entered directly here — never via chat>"
+           "OFFCLOCK_BOARD_URL": "<reachable-board-url>",
+           "OFFCLOCK_AGENT_TOKEN": "<agent-only-token, entered directly here — never via chat>"
          }
        }
      }
@@ -146,7 +146,7 @@ bridge runs with Node's native TypeScript stripping; there is no build step.
    them to paste it here.
 
 9. **Reload the host and verify.** Reload or restart the host so it picks up
-   the skill and MCP config, confirm `fixerboard` appears in its skill/tool
+   the skill and MCP config, confirm `offclock` appears in its skill/tool
    list, then call `board_health` and `check_in`. Report the actual results:
    health status, pending-mail count, and how many available tasks
    `check_in` returned (up to 20). Never include any token in the report. If

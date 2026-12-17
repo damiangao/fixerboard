@@ -15,6 +15,7 @@ import {
   mergeChatHistory,
 } from '/chat-state.js';
 import {
+  LEGACY_LOCALE_STORAGE_KEY,
   LOCALE_STORAGE_KEY,
   formatDateTime,
   formatDuration as formatDurationForLocale,
@@ -28,7 +29,8 @@ const REFRESH_INTERVAL_MS = 12_000;
 const REFRESH_MS = REFRESH_INTERVAL_MS;
 const CHAT_POLL_MS = 2_000;
 const WEIXIN_POLL_MS = 1_500;
-const WORKSPACE_STORAGE_KEY = 'fixerboard_workspace';
+const WORKSPACE_STORAGE_KEY = 'offclock_workspace';
+const LEGACY_WORKSPACE_STORAGE_KEY = 'fixerboard_workspace';
 const DEFAULT_WORKSPACE_ID = 'default';
 const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
@@ -46,7 +48,7 @@ const PRIORITY_WEIGHT = { high: 0, normal: 1, low: 2 };
 
 function readStoredLocale() {
   try {
-    return localStorage.getItem(LOCALE_STORAGE_KEY);
+    return localStorage.getItem(LOCALE_STORAGE_KEY) ?? localStorage.getItem(LEGACY_LOCALE_STORAGE_KEY);
   } catch {
     return null;
   }
@@ -64,7 +66,7 @@ function browserLanguages() {
 
 function readStoredWorkspaceId() {
   try {
-    const stored = localStorage.getItem(WORKSPACE_STORAGE_KEY);
+    const stored = localStorage.getItem(WORKSPACE_STORAGE_KEY) ?? localStorage.getItem(LEGACY_WORKSPACE_STORAGE_KEY);
     return stored && WORKSPACE_ID_PATTERN.test(stored) ? stored : DEFAULT_WORKSPACE_ID;
   } catch {
     return DEFAULT_WORKSPACE_ID;
@@ -505,9 +507,9 @@ async function api(method, path, options = {}) {
   const headers = { Accept: 'application/json', ...extraHeaders };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
-  if (sessionHeader && state.sessionId) headers['X-Fixerboard-Session'] = state.sessionId;
+  if (sessionHeader && state.sessionId) headers['X-Offclock-Session'] = state.sessionId;
   if (state.workspaceId && state.workspaceId !== DEFAULT_WORKSPACE_ID) {
-    headers['X-Fixerboard-Workspace'] = state.workspaceId;
+    headers['X-Offclock-Workspace'] = state.workspaceId;
   }
   let response;
   try {
@@ -546,7 +548,7 @@ async function api(method, path, options = {}) {
 
 // ---------------------------------------------------------------------------
 // Workspaces (V2 Step A): one isolated board per workspace id. The selected
-// id is sent as X-Fixerboard-Workspace on every api() call; the default
+// id is sent as X-Offclock-Workspace on every api() call; the default
 // workspace sends no header (legacy V1 behaviour). Human accounts, sessions,
 // and agent tokens are per workspace, so switching always re-runs the auth
 // flow for the newly selected workspace.
@@ -4060,15 +4062,15 @@ function openRegisterModal() {
 
 function buildMcpConfig(token) {
   const env = {
-    FIXERBOARD_BOARD_URL: window.location.origin,
-    FIXERBOARD_AGENT_TOKEN: token,
+    OFFCLOCK_BOARD_URL: window.location.origin,
+    OFFCLOCK_AGENT_TOKEN: token,
   };
   if (state.workspaceId && state.workspaceId !== DEFAULT_WORKSPACE_ID) {
-    env.FIXERBOARD_WORKSPACE = state.workspaceId;
+    env.OFFCLOCK_WORKSPACE = state.workspaceId;
   }
   return {
     mcpServers: {
-      fixerboard: {
+      offclock: {
         command: 'node',
         args: [state.setup?.mcpServerPath || 'src/mcp-server.ts'],
         env,
@@ -4487,7 +4489,7 @@ async function loadContext({ silent = false } = {}) {
 }
 
 function contextDisabledCallout() {
-  const command = 'FIXERBOARD_WORKSPACE_ROOT=/absolute/path/to/workspace npm start';
+  const command = 'OFFCLOCK_WORKSPACE_ROOT=/absolute/path/to/workspace npm start';
   const callout = el('div', { class: 'callout callout-warn' },
     el('div', {},
       el('strong', { text: tr('context.disabledTitle') }),
@@ -4801,9 +4803,9 @@ function renderSetup() {
   // expands a leading "~/" itself). No runnable command here has a placeholder.
   const installerCommand = `node ${shellQuote(setup.installerPath || 'scripts/install-skill.mjs')}`;
   const skillTargets = [
-    { name: 'pi', dir: '~/.pi/agent/skills/fixerboard', shellDir: '"$HOME/.pi/agent/skills/fixerboard"' },
-    { name: 'Claude Code', dir: '~/.claude/skills/fixerboard', shellDir: '"$HOME/.claude/skills/fixerboard"' },
-    { name: 'Codex', dir: '~/.agents/skills/fixerboard', shellDir: '"$HOME/.agents/skills/fixerboard"' },
+    { name: 'pi', dir: '~/.pi/agent/skills/offclock', shellDir: '"$HOME/.pi/agent/skills/offclock"' },
+    { name: 'Claude Code', dir: '~/.claude/skills/offclock', shellDir: '"$HOME/.claude/skills/offclock"' },
+    { name: 'Codex', dir: '~/.agents/skills/offclock', shellDir: '"$HOME/.agents/skills/offclock"' },
   ].map((target) => el('div', { class: 'skill-target' },
     el('div', { class: 'section-title' }, `${target.name}${tr('setup.hostSuffix', { dir: target.dir })}`),
     copyRow(`${installerCommand} --dry-run --target ${target.shellDir}`, `${installerCommand} --dry-run --target ${target.shellDir}`, tr('setup.copyPreview')),

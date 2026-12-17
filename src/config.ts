@@ -11,6 +11,39 @@ export const DEFAULT_LEASE_SECONDS = 900;
 export const MIN_LEASE_SECONDS = 5;
 export const MAX_LEASE_SECONDS = 3600;
 export const LONG_POLL_MAX_SECONDS = 25;
+export const DEFAULT_DATA_DIR_NAME = '.offclock';
+export const LEGACY_DATA_DIR_NAME = '.fixerboard';
+
+/**
+ * Read an OFFCLOCK_* setting with backward compatibility for the
+ * earlier FIXERBOARD_* name. The new OFFCLOCK_* value wins when it is
+ * set and non-empty; otherwise the legacy value is used so existing
+ * deployments keep working unchanged after upgrading.
+ */
+export function envValue(
+  env: NodeJS.ProcessEnv,
+  newName: 'OFFCLOCK_HOST' | 'OFFCLOCK_PORT' | 'OFFCLOCK_DATA_DIR' | 'OFFCLOCK_ADMIN_TOKEN' | 'OFFCLOCK_WORKSPACE_ROOT' | 'OFFCLOCK_CONTEXT_MAX_BYTES' | 'OFFCLOCK_LEASE_SECONDS_DEFAULT' | 'OFFCLOCK_ALLOW_REMOTE',
+  legacyName: 'FIXERBOARD_HOST' | 'FIXERBOARD_PORT' | 'FIXERBOARD_DATA_DIR' | 'FIXERBOARD_ADMIN_TOKEN' | 'FIXERBOARD_WORKSPACE_ROOT' | 'FIXERBOARD_CONTEXT_MAX_BYTES' | 'FIXERBOARD_LEASE_SECONDS_DEFAULT' | 'FIXERBOARD_ALLOW_REMOTE',
+): string | undefined {
+  const next = env[newName];
+  if (next !== undefined && next !== '') return next;
+  const legacy = env[legacyName];
+  if (legacy !== undefined && legacy !== '') return legacy;
+  return next;
+}
+
+/**
+ * Default data directory. A fresh install uses ./.offclock, but an
+ * existing ./.fixerboard directory is kept as-is so an upgrade does
+ * not start with an empty board.
+ */
+export function defaultDataDir(cwd: string = process.cwd()): string {
+  const nextDir = path.join(cwd, DEFAULT_DATA_DIR_NAME);
+  if (existsSync(nextDir)) return nextDir;
+  const legacyDir = path.join(cwd, LEGACY_DATA_DIR_NAME);
+  if (existsSync(legacyDir)) return legacyDir;
+  return nextDir;
+}
 
 export interface BoardConfig {
   version: string;
@@ -94,9 +127,9 @@ export function localWebBootstrapAllowed(check: LocalWebBootstrapCheck): boolean
 export function resolveWorkspaceRoot(raw: string | undefined): string | undefined {
   if (raw === undefined || raw.trim() === '') return undefined;
   const candidate = path.resolve(raw.trim());
-  if (!existsSync(candidate)) throw new Error(`FIXERBOARD_WORKSPACE_ROOT does not exist: ${candidate}`);
+  if (!existsSync(candidate)) throw new Error(`OFFCLOCK_WORKSPACE_ROOT does not exist: ${candidate}`);
   const real = realpathSync(candidate);
-  if (!statSync(real).isDirectory()) throw new Error(`FIXERBOARD_WORKSPACE_ROOT is not a directory: ${candidate}`);
+  if (!statSync(real).isDirectory()) throw new Error(`OFFCLOCK_WORKSPACE_ROOT is not a directory: ${candidate}`);
   return real;
 }
 
@@ -111,36 +144,37 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BoardConfig {
     // Keep fallback version.
   }
 
-  const host = (env.FIXERBOARD_HOST ?? DEFAULT_HOST).trim() || DEFAULT_HOST;
-  if (!isLoopbackHost(host) && env.FIXERBOARD_ALLOW_REMOTE !== '1') {
+  const host = (envValue(env, 'OFFCLOCK_HOST', 'FIXERBOARD_HOST') ?? DEFAULT_HOST).trim() || DEFAULT_HOST;
+  if (!isLoopbackHost(host) && envValue(env, 'OFFCLOCK_ALLOW_REMOTE', 'FIXERBOARD_ALLOW_REMOTE') !== '1') {
     throw new Error(
-      'FIXERBOARD_HOST is not a loopback address. Set FIXERBOARD_ALLOW_REMOTE=1 explicitly if you intend to expose the board (bearer tokens, no TLS built in).',
+      'OFFCLOCK_HOST is not a loopback address. Set OFFCLOCK_ALLOW_REMOTE=1 explicitly if you intend to expose the board (bearer tokens, no TLS built in).',
     );
   }
 
-  const port = parseBoundedInt(env.FIXERBOARD_PORT, DEFAULT_PORT, 0, 65535, 'FIXERBOARD_PORT');
-  const dataDir = path.resolve(env.FIXERBOARD_DATA_DIR?.trim() || path.join(process.cwd(), '.fixerboard'));
+  const port = parseBoundedInt(envValue(env, 'OFFCLOCK_PORT', 'FIXERBOARD_PORT'), DEFAULT_PORT, 0, 65535, 'OFFCLOCK_PORT');
+  const dataDir = path.resolve(envValue(env, 'OFFCLOCK_DATA_DIR', 'FIXERBOARD_DATA_DIR')?.trim() || defaultDataDir());
   const contextMaxBytes = parseBoundedInt(
-    env.FIXERBOARD_CONTEXT_MAX_BYTES,
+    envValue(env, 'OFFCLOCK_CONTEXT_MAX_BYTES', 'FIXERBOARD_CONTEXT_MAX_BYTES'),
     DEFAULT_CONTEXT_MAX_BYTES,
     MIN_CONTEXT_MAX_BYTES,
     MAX_CONTEXT_MAX_BYTES,
-    'FIXERBOARD_CONTEXT_MAX_BYTES',
+    'OFFCLOCK_CONTEXT_MAX_BYTES',
   );
   const defaultLeaseSeconds = parseBoundedInt(
-    env.FIXERBOARD_LEASE_SECONDS_DEFAULT,
+    envValue(env, 'OFFCLOCK_LEASE_SECONDS_DEFAULT', 'FIXERBOARD_LEASE_SECONDS_DEFAULT'),
     DEFAULT_LEASE_SECONDS,
     MIN_LEASE_SECONDS,
     MAX_LEASE_SECONDS,
-    'FIXERBOARD_LEASE_SECONDS_DEFAULT',
+    'OFFCLOCK_LEASE_SECONDS_DEFAULT',
   );
-  const workspaceRoot = resolveWorkspaceRoot(env.FIXERBOARD_WORKSPACE_ROOT);
-  if (env.FIXERBOARD_ADMIN_TOKEN !== undefined && env.FIXERBOARD_ADMIN_TOKEN.length > 0) {
-    if (env.FIXERBOARD_ADMIN_TOKEN.length < 16 || env.FIXERBOARD_ADMIN_TOKEN.length > 512) {
-      throw new Error('FIXERBOARD_ADMIN_TOKEN must be between 16 and 512 characters');
+  const workspaceRoot = resolveWorkspaceRoot(envValue(env, 'OFFCLOCK_WORKSPACE_ROOT', 'FIXERBOARD_WORKSPACE_ROOT'));
+  const adminTokenRaw = envValue(env, 'OFFCLOCK_ADMIN_TOKEN', 'FIXERBOARD_ADMIN_TOKEN');
+  if (adminTokenRaw !== undefined && adminTokenRaw.length > 0) {
+    if (adminTokenRaw.length < 16 || adminTokenRaw.length > 512) {
+      throw new Error('OFFCLOCK_ADMIN_TOKEN must be between 16 and 512 characters');
     }
   }
-  const adminTokenEnv = env.FIXERBOARD_ADMIN_TOKEN && env.FIXERBOARD_ADMIN_TOKEN.length > 0 ? env.FIXERBOARD_ADMIN_TOKEN : undefined;
+  const adminTokenEnv = adminTokenRaw && adminTokenRaw.length > 0 ? adminTokenRaw : undefined;
 
   return {
     version: pkgVersion,
@@ -148,7 +182,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BoardConfig {
     srcDir,
     publicDir: path.join(repoRoot, 'public'),
     mcpServerPath: path.join(srcDir, 'mcp-server.ts'),
-    skillDir: path.join(repoRoot, 'skills', 'fixerboard'),
+    skillDir: path.join(repoRoot, 'skills', 'offclock'),
     host,
     port,
     dataDir,

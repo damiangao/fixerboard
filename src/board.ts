@@ -502,7 +502,7 @@ export class BoardService {
     const now = this.nowMs();
     const nowText = iso(now);
     const agentId = newId('agt');
-    const token = randomToken('fb_agent_');
+    const token = randomToken('offclock_agent_');
     const hash = sha256Hex(token);
 
     this.store.transaction(() => {
@@ -546,7 +546,7 @@ export class BoardService {
 
   rotateAgentToken(actor: Actor, agentId: string): { agent: AgentPublic; token: string } {
     this.requireAdmin(actor);
-    const token = randomToken('fb_agent_');
+    const token = randomToken('offclock_agent_');
     const hash = sha256Hex(token);
     const now = this.nowMs();
     this.store.transaction(() => {
@@ -1527,7 +1527,7 @@ export class BoardService {
     const now = this.nowMs();
     const nowText = iso(now);
     const leaseExpiresAt = now + leaseSeconds * 1000;
-    const leaseToken = randomToken('fb_lease_', 24);
+    const leaseToken = randomToken('offclock_lease_', 24);
 
     const generation = this.store.transaction(() => {
       this.reapExpiredLeases();

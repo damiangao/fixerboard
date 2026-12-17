@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS settings (
 -- V2 Step A board-workspace catalog. The default (V1) workspace row is
 -- inserted idempotently by BoardStore so an existing V1 database keeps
 -- working with no data move; each additional workspace also records its
--- own row in its own database. FixerboardApp reads the global catalog
+-- own row in its own database. OffclockApp reads the global catalog
 -- from the default workspace's database only.
 CREATE TABLE IF NOT EXISTS workspaces (
   id TEXT PRIMARY KEY,
@@ -301,7 +301,9 @@ export interface RunResult {
 export const DEFAULT_WORKSPACE_ID = 'default';
 export const DEFAULT_WORKSPACE_NAME = 'Default';
 /** Explicit REST/MCP targeting header. Absent = default (legacy) workspace. */
-export const WORKSPACE_HEADER_NAME = 'x-fixerboard-workspace';
+export const WORKSPACE_HEADER_NAME = 'x-offclock-workspace';
+// Legacy header name from before the rename; accepted as a fallback.
+export const LEGACY_WORKSPACE_HEADER_NAME = 'x-fixerboard-workspace';
 export const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 export interface WorkspaceMeta {
@@ -318,6 +320,42 @@ export interface WorkspaceInit {
   isDefault?: boolean;
 }
 
+export const DEFAULT_DB_FILE_NAME = 'offclock.sqlite';
+export const LEGACY_DB_FILE_NAME = 'fixerboard.sqlite';
+
+/**
+ * Move a pre-rename database (and its SQLite sidecars) to the new
+ * file name so an upgrade keeps its data instead of starting an
+ * empty board. Best effort: when a rename fails the legacy file is
+ * opened under its old name instead, so data is preserved either way.
+ */
+export function migrateLegacyDbFile(dataDir: string, dbFileName: string): void {
+  if (dataDir === ':memory:' || dbFileName !== DEFAULT_DB_FILE_NAME) return;
+  const nextPath = path.join(dataDir, dbFileName);
+  const legacyPath = path.join(dataDir, LEGACY_DB_FILE_NAME);
+  if (existsSync(nextPath) || !existsSync(legacyPath)) return;
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    const from = `${legacyPath}${suffix}`;
+    if (!existsSync(from)) continue;
+    try {
+      renameSync(from, `${nextPath}${suffix}`);
+    } catch {
+      // Keep using the legacy file under its old name.
+      return;
+    }
+  }
+}
+
+/** Resolve the database path on disk, preferring the new name. */
+export function resolveDbPath(dataDir: string, dbFileName: string = DEFAULT_DB_FILE_NAME): string {
+  if (dataDir === ':memory:') return ':memory:';
+  const nextPath = path.join(dataDir, dbFileName);
+  if (dbFileName !== DEFAULT_DB_FILE_NAME) return nextPath;
+  if (existsSync(nextPath)) return nextPath;
+  const legacyPath = path.join(dataDir, LEGACY_DB_FILE_NAME);
+  return existsSync(legacyPath) ? legacyPath : nextPath;
+}
+
 export class BoardStore {
   readonly db: DatabaseSync;
   readonly dataDir: string;
@@ -325,11 +363,14 @@ export class BoardStore {
   private txDepth = 0;
   private closed = false;
 
-  constructor(dataDir: string, dbFileName = 'fixerboard.sqlite', workspace?: WorkspaceInit) {
+  constructor(dataDir: string, dbFileName: string = DEFAULT_DB_FILE_NAME, workspace?: WorkspaceInit) {
     this.dataDir = dataDir;
-    this.dbPath = dataDir === ':memory:' ? ':memory:' : path.join(dataDir, dbFileName);
     if (dataDir !== ':memory:') {
       mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      migrateLegacyDbFile(dataDir, dbFileName);
+    }
+    this.dbPath = resolveDbPath(dataDir, dbFileName);
+    if (dataDir !== ':memory:') {
       // Non-default workspaces live in a workspaces/ subdirectory of the
       // data directory; make sure its parent exists before opening SQLite.
       mkdirSync(path.dirname(this.dbPath), { recursive: true, mode: 0o700 });

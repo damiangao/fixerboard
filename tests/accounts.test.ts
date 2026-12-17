@@ -66,11 +66,11 @@ async function login(
 }
 
 function authHeaders(cookie: string, sessionId: string, extra: Record<string, string> = {}): Record<string, string> {
-  return { Cookie: cookie, 'X-Fixerboard-Session': sessionId, ...extra };
+  return { Cookie: cookie, 'X-Offclock-Session': sessionId, ...extra };
 }
 
 test('human admin login uses hashed scrypt passwords, hashed opaque sessions, remember-me cookies, CSRF protection, logout revocation, and restart persistence', async (t) => {
-  const dataDir = makeTempDir('fixerboard-accounts-admin-');
+  const dataDir = makeTempDir('offclock-accounts-admin-');
   const { running, store } = await startWithAdmin(dataDir);
   let runningRef = running;
   t.after(async () => {
@@ -104,7 +104,7 @@ test('human admin login uses hashed scrypt passwords, hashed opaque sessions, re
   assert.equal(first.text.includes(TEST_ADMIN_TOKEN), false, 'the admin bearer token is never sent to the browser');
 
   const firstSetCookie = cookieHeaderFrom(first);
-  assert.match(firstSetCookie, /^fixerboard_session=fb_session_/);
+  assert.match(firstSetCookie, /^offclock_session=offclock_session_/);
   assert.match(firstSetCookie, /HttpOnly/);
   assert.match(firstSetCookie, /SameSite=Strict/);
   assert.match(firstSetCookie, /Max-Age=2592000/);
@@ -127,7 +127,7 @@ test('human admin login uses hashed scrypt passwords, hashed opaque sessions, re
   assert.equal(userRow.password_hash.includes(ADMIN_PASSWORD), false);
   assert.equal(verifyPasswordSync(ADMIN_PASSWORD, userRow.password_hash), true);
   assert.equal(verifyPasswordSync('wrong-password', userRow.password_hash), false);
-  const dbPath = path.join(dataDir, 'fixerboard.sqlite');
+  const dbPath = path.join(dataDir, 'offclock.sqlite');
   const walPath = `${dbPath}-wal`;
   const dbBytes = Buffer.concat([
     readFileSync(dbPath),
@@ -228,7 +228,7 @@ test('human admin login uses hashed scrypt passwords, hashed opaque sessions, re
 });
 
 test('admin-created and invited regular members are distinct actors with board/chat access and no admin or agent abilities', async (t) => {
-  const dataDir = makeTempDir('fixerboard-accounts-members-');
+  const dataDir = makeTempDir('offclock-accounts-members-');
   const workspaceRoot = path.join(dataDir, 'workspace');
   mkdirSync(workspaceRoot, { recursive: true });
   const { running, store } = await startWithAdmin(dataDir, 'admin', ADMIN_PASSWORD, workspaceRoot);
@@ -321,7 +321,7 @@ test('admin-created and invited regular members are distinct actors with board/c
   });
   assert.equal(invited.status, 201);
   assert.equal(invited.data.member.status, 'invited');
-  assert.match(invited.data.invite.token, /^fb_invite_/);
+  assert.match(invited.data.invite.token, /^offclock_invite_/);
   assert.equal((await login(running.url, 'bob', BOB_PASSWORD)).status, 401);
   const accepted = await requestJson<{ accepted: boolean; username: string }>(
     running.url,
@@ -509,7 +509,7 @@ test('admin-created and invited regular members are distinct actors with board/c
   assert.equal(members.status, 200);
   assert.ok(members.data.count >= 4);
   assert.equal(members.text.includes('password'), false);
-  assert.equal(members.text.includes('fb_invite_'), false);
+  assert.equal(members.text.includes('offclock_invite_'), false);
 
   // Existing agent bearer tokens still work and can chat with a regular member.
   const registered = await requestJson<{ agent: { id: string; name: string }; token: string }>(
@@ -550,7 +550,7 @@ test('admin-created and invited regular members are distinct actors with board/c
 });
 
 test('existing token-based board data remains compatible with the first human admin, agents, chat history, and bearer APIs', async (t) => {
-  const dataDir = makeTempDir('fixerboard-accounts-legacy-');
+  const dataDir = makeTempDir('offclock-accounts-legacy-');
 
   // Seed a legacy board using only the token auth/admin/agent schema path.
   const seedStore = new BoardStore(dataDir);
@@ -632,7 +632,7 @@ test('existing token-based board data remains compatible with the first human ad
 });
 
 test('salted scrypt hashes differ per account and sessions expire at the remember-me/12h boundaries', async (t) => {
-  const dataDir = makeTempDir('fixerboard-accounts-clock-');
+  const dataDir = makeTempDir('offclock-accounts-clock-');
   const store = new BoardStore(dataDir);
   t.after(() => {
     store.close();
@@ -665,12 +665,12 @@ test('salted scrypt hashes differ per account and sessions expire at the remembe
   assert.equal(accounts.authenticateSession(short.token), null, 'logout revokes immediately');
 });
 
-test('bootstrap-admin CLI creates the first admin from piped stdin without echoing or overwriting, and respects FIXERBOARD_DATA_DIR', (t) => {
-  const dataDir = makeTempDir('fixerboard-bootstrap-cli-');
+test('bootstrap-admin CLI creates the first admin from piped stdin without echoing or overwriting, and respects OFFCLOCK_DATA_DIR', (t) => {
+  const dataDir = makeTempDir('offclock-bootstrap-cli-');
   t.after(() => cleanupDir(dataDir));
   const script = path.join(REPO_ROOT, 'scripts', 'bootstrap-admin.mjs');
-  const env: NodeJS.ProcessEnv = { ...process.env, FIXERBOARD_DATA_DIR: dataDir };
-  delete env.FIXERBOARD_ADMIN_TOKEN;
+  const env: NodeJS.ProcessEnv = { ...process.env, OFFCLOCK_DATA_DIR: dataDir };
+  delete env.OFFCLOCK_ADMIN_TOKEN;
 
   const first = spawnSync(process.execPath, [script], {
     cwd: REPO_ROOT,
@@ -684,7 +684,7 @@ test('bootstrap-admin CLI creates the first admin from piped stdin without echoi
   assert.match(first.stdout, /Admin account created for "root"/);
   assert.equal(first.stdout.includes(ADMIN_PASSWORD), false);
   assert.equal(first.stderr.includes(ADMIN_PASSWORD), false);
-  assert.ok(existsSync(path.join(dataDir, 'fixerboard.sqlite')));
+  assert.ok(existsSync(path.join(dataDir, 'offclock.sqlite')));
 
   const inspect = new BoardStore(dataDir);
   const accounts = new AccountService(inspect);
@@ -718,11 +718,11 @@ test('bootstrap-admin CLI creates the first admin from piped stdin without echoi
   verify.close();
 
   // Two piped lines (username + password, no confirmation) are accepted for testing.
-  const twoLineDir = makeTempDir('fixerboard-bootstrap-cli-two-');
+  const twoLineDir = makeTempDir('offclock-bootstrap-cli-two-');
   t.after(() => cleanupDir(twoLineDir));
   const twoLine = spawnSync(process.execPath, [script], {
     cwd: REPO_ROOT,
-    env: { ...process.env, FIXERBOARD_DATA_DIR: twoLineDir },
+    env: { ...process.env, OFFCLOCK_DATA_DIR: twoLineDir },
     input: `solo\nSoloPassw0rd!\n`,
     encoding: 'utf8',
     timeout: 30_000,
@@ -738,7 +738,7 @@ test('bootstrap-admin CLI creates the first admin from piped stdin without echoi
 });
 
 test('web first-admin onboarding is local-loopback only, atomic, and signs in once', async (t) => {
-  const dataDir = makeTempDir('fixerboard-web-bootstrap-');
+  const dataDir = makeTempDir('offclock-web-bootstrap-');
   const running = await startTestApp(buildTestConfig({ dataDir }));
   let runningRef = running;
   t.after(async () => {
@@ -863,7 +863,7 @@ test('web first-admin onboarding is local-loopback only, atomic, and signs in on
   const loserPassword = winner.data.member.username === 'root' ? otherPassword : rootPassword;
 
   const bootstrapCookie = cookieHeaderFrom(winner);
-  assert.match(bootstrapCookie, /^fixerboard_session=fb_session_/);
+  assert.match(bootstrapCookie, /^offclock_session=offclock_session_/);
   assert.match(bootstrapCookie, /HttpOnly/);
   assert.match(bootstrapCookie, /SameSite=Strict/);
   const bootstrapHeaders = authHeaders(cookiePair(bootstrapCookie), winner.data.session.id);
@@ -909,7 +909,7 @@ test('web first-admin onboarding is local-loopback only, atomic, and signs in on
 });
 
 test('self-registration creates pending members that need admin approval or rejection before any access', async (t) => {
-  const dataDir = makeTempDir('fixerboard-self-register-');
+  const dataDir = makeTempDir('offclock-self-register-');
   const { running, store } = await startWithAdmin(dataDir);
   let runningRef = running;
   t.after(async () => {
@@ -992,7 +992,7 @@ test('self-registration creates pending members that need admin approval or reje
   assert.equal(adminMembers.status, 200);
   assert.equal(adminMembers.data.members.some((member) => member.id === danaId && member.status === 'pending'), true);
   assert.equal(adminMembers.text.includes('password'), false);
-  assert.equal(adminMembers.text.includes('fb_invite_'), false);
+  assert.equal(adminMembers.text.includes('offclock_invite_'), false);
 
   const aliceCreated = await requestJson<{ member: { id: string } }>(running.url, 'POST', '/api/members', {
     headers: adminHeaders,
@@ -1096,9 +1096,9 @@ test('self-registration creates pending members that need admin approval or reje
 });
 
 test('legacy users CHECK constraint migrates to allow pending registrations while preserving accounts and sessions', async (t) => {
-  const dataDir = makeTempDir('fixerboard-users-migration-');
+  const dataDir = makeTempDir('offclock-users-migration-');
   mkdirSync(dataDir, { recursive: true });
-  const dbPath = path.join(dataDir, 'fixerboard.sqlite');
+  const dbPath = path.join(dataDir, 'offclock.sqlite');
   const adminHash = await hashPassword(ADMIN_PASSWORD);
   const raw = new DatabaseSync(dbPath);
   raw.exec(`

@@ -19,13 +19,13 @@ import type { WeixinBridgeOptions } from './weixin.ts';
 
 // V2 Step A: one isolated SQLite database (and therefore one full set of
 // dedicated stores/services) per board workspace. The default workspace is
-// the original V1 database at <dataDir>/fixerboard.sqlite, opened exactly
+// the original V1 database at <dataDir>/offclock.sqlite, opened exactly
 // as before, so legacy calls without a workspace header keep working with no
 // data move. Every other workspace gets its own database at
 // <dataDir>/workspaces/<id>.sqlite with its own users/agents/tasks/mail/chat
 // /events/context/weixin rows; nothing is shared between the databases
 // except the deployment admin bearer token hash, which is cloned into each
-// new workspace at creation so the single FIXERBOARD_ADMIN_TOKEN (or the
+// new workspace at creation so the single OFFCLOCK_ADMIN_TOKEN (or the
 // generated token file) keeps authenticating as admin in every workspace.
 // Agent tokens and human sessions are per workspace by construction: they
 // are hashes/rows in that workspace's own database only.
@@ -53,7 +53,7 @@ export interface WorkspaceRuntimeParams {
 
 /** Database file name (relative to the data directory) for one workspace. */
 export function workspaceDbFileName(workspaceId: string): string {
-  if (workspaceId === DEFAULT_WORKSPACE_ID) return 'fixerboard.sqlite';
+  if (workspaceId === DEFAULT_WORKSPACE_ID) return 'offclock.sqlite';
   return `workspaces/${workspaceId}.sqlite`;
 }
 
@@ -120,7 +120,7 @@ function matchingWorkspaceDbEntries(dataDir: string, workspaceId: string): { exp
     throw error;
   }
   // Only the database itself and SQLite's real sidecars participate in
-  // conflict detection. Ordinary backups such as `fixerboard.sqlite-backup`
+  // conflict detection. Ordinary backups such as `offclock.sqlite-backup`
   // or `second.sqlite.bak` are unrelated files and must not block opening.
   const lowerBase = expectedName.toLowerCase();
   const realNames = new Set([

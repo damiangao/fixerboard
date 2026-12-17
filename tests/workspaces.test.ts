@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { FixerboardApp } from '../src/app.ts';
+import { OffclockApp } from '../src/app.ts';
 import { BoardService, adminActor } from '../src/board.ts';
 import { BoardStore, WORKSPACE_HEADER_NAME } from '../src/store.ts';
 import {
@@ -47,15 +47,15 @@ function spawnWorkspaceCreationWorker(params: {
   const workerScript = [
     "import { existsSync, writeFileSync } from 'node:fs';",
     "import { setTimeout as sleep } from 'node:timers/promises';",
-    `import { FixerboardApp } from ${JSON.stringify(appUrl)};`,
+    `import { OffclockApp } from ${JSON.stringify(appUrl)};`,
     `import { loadConfig } from ${JSON.stringify(configUrl)};`,
     "const id = process.env.TEST_WORKSPACE_ID;",
-    "const app = new FixerboardApp({ config: loadConfig(process.env), logError: (error) => process.stderr.write(String(error instanceof Error ? error.stack : error) + '\\n') });",
+    "const app = new OffclockApp({ config: loadConfig(process.env), logError: (error) => process.stderr.write(String(error instanceof Error ? error.stack : error) + '\\n') });",
     "const { url } = await app.listen();",
     "writeFileSync(process.env.TEST_READY_FILE, 'ready');",
     "while (!existsSync(process.env.TEST_GO_FILE)) await sleep(5);",
     "writeFileSync(process.env.TEST_REQUEST_FILE, 'requesting');",
-    "const response = await fetch(url + '/api/workspaces', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.FIXERBOARD_ADMIN_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ id, name: id }) });",
+    "const response = await fetch(url + '/api/workspaces', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.OFFCLOCK_ADMIN_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ id, name: id }) });",
     "const body = await response.json();",
     "writeFileSync(process.env.TEST_RESULT_FILE, JSON.stringify({ status: response.status, body }));",
     "await app.close();",
@@ -65,10 +65,10 @@ function spawnWorkspaceCreationWorker(params: {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
-      FIXERBOARD_DATA_DIR: params.dataDir,
-      FIXERBOARD_HOST: '127.0.0.1',
-      FIXERBOARD_PORT: '0',
-      FIXERBOARD_ADMIN_TOKEN: TEST_ADMIN_TOKEN,
+      OFFCLOCK_DATA_DIR: params.dataDir,
+      OFFCLOCK_HOST: '127.0.0.1',
+      OFFCLOCK_PORT: '0',
+      OFFCLOCK_ADMIN_TOKEN: TEST_ADMIN_TOKEN,
       TEST_WORKSPACE_ID: params.workspaceId,
       TEST_READY_FILE: params.readyFile,
       TEST_GO_FILE: params.goFile,
@@ -125,7 +125,7 @@ async function waitFor<T>(
 }
 
 test('BoardStore workspace row is idempotent across reopen (migration twice)', () => {
-  const dataDir = makeTempDir('fixerboard-ws-store-');
+  const dataDir = makeTempDir('offclock-ws-store-');
   try {
     const first = new BoardStore(dataDir);
     assert.deepEqual(first.listWorkspaces().map((item) => item.id), ['default']);
@@ -161,7 +161,7 @@ test('BoardStore workspace row is idempotent across reopen (migration twice)', (
 });
 
 test('opening a legacy V1 database without workspaces adds only the default catalog row and preserves every old table', () => {
-  const dataDir = makeTempDir('fixerboard-ws-legacy-');
+  const dataDir = makeTempDir('offclock-ws-legacy-');
   try {
     const seed = new BoardStore(dataDir);
     const board = new BoardService(seed);
@@ -180,7 +180,7 @@ test('opening a legacy V1 database without workspaces adds only the default cata
 
     // Simulate the real V1 database layout: all pre-existing tables and rows,
     // but no V2 workspaces catalog yet.
-    const raw = new DatabaseSync(path.join(dataDir, 'fixerboard.sqlite'));
+    const raw = new DatabaseSync(path.join(dataDir, 'offclock.sqlite'));
     raw.exec('DROP TABLE workspaces');
     const oldTables = (raw.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -228,7 +228,7 @@ test('opening a legacy V1 database without workspaces adds only the default cata
 });
 
 test('workspace ids are case-insensitively unique including default and existing mixed-case workspaces keep working', async (t) => {
-  const baseDir = makeTempDir('fixerboard-ws-case-');
+  const baseDir = makeTempDir('offclock-ws-case-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir });
   let running = await startTestApp(config);
@@ -296,7 +296,7 @@ test('workspace ids are case-insensitively unique including default and existing
 });
 
 test('conflicting workspace database filenames are rejected without opening or rewriting existing files', async (t) => {
-  const baseDir = makeTempDir('fixerboard-ws-file-conflict-');
+  const baseDir = makeTempDir('offclock-ws-file-conflict-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir });
   const running = await startTestApp(config);
@@ -353,15 +353,15 @@ test('conflicting workspace database filenames are rejected without opening or r
   assert.deepEqual(readdirSync(workspacesDir).sort(), ['Ghost.sqlite', 'Stray.sqlite', 'orphan.sqlite']);
 });
 
-test('FixerboardApp migrates a real V1 data directory containing an ordinary fixerboard.sqlite-backup file', async (t) => {
-  const baseDir = makeTempDir('fixerboard-ws-v1-backup-');
+test('OffclockApp migrates a real V1 data directory containing an ordinary offclock.sqlite-backup file', async (t) => {
+  const baseDir = makeTempDir('offclock-ws-v1-backup-');
   const dataDir = path.join(baseDir, 'data');
   const seed = new BoardStore(dataDir);
   const board = new BoardService(seed);
   board.createTask(adminActor(), { kind: 'goal', title: 'V1 goal before backup file' });
   seed.close();
-  const dbPath = path.join(dataDir, 'fixerboard.sqlite');
-  const backupPath = path.join(dataDir, 'fixerboard.sqlite-backup');
+  const dbPath = path.join(dataDir, 'offclock.sqlite');
+  const backupPath = path.join(dataDir, 'offclock.sqlite-backup');
   // Drop the V2 catalog table to recreate a pre-workspace V1 database, then
   // take an ordinary backup before starting the app (migration + backup coexist).
   const raw = new DatabaseSync(dbPath);
@@ -395,7 +395,7 @@ test('FixerboardApp migrates a real V1 data directory containing an ordinary fix
 });
 
 test('two independent child processes concurrently creating case-variant workspace ids allow exactly one winner', async (t) => {
-  const baseDir = makeTempDir('fixerboard-ws-case-proc-');
+  const baseDir = makeTempDir('offclock-ws-case-proc-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir });
   const init = await startTestApp(config);
@@ -462,7 +462,7 @@ test('two independent child processes concurrently creating case-variant workspa
   );
   // Hold the default database write lock so both independent child requests
   // reach workspace creation and then actually contend on BEGIN IMMEDIATE.
-  const blocker = new DatabaseSync(path.join(dataDir, 'fixerboard.sqlite'));
+  const blocker = new DatabaseSync(path.join(dataDir, 'offclock.sqlite'));
   blocker.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE;');
   try {
     writeFileSync(files.goUpper, 'go');
@@ -530,7 +530,7 @@ test('two independent child processes concurrently creating case-variant workspa
 });
 
 test('workspace creation failures clean only uncommitted files, close runtimes, preserve existing data, and allow same-id retry', async (t) => {
-  const baseDir = makeTempDir('fixerboard-ws-creation-failures-');
+  const baseDir = makeTempDir('offclock-ws-creation-failures-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir });
   const running = await startTestApp(config);
@@ -720,7 +720,7 @@ test('workspace creation failures clean only uncommitted files, close runtimes, 
 });
 
 test('workspace catalog, creation validation, and per-space data/access isolation (REST)', async (t) => {
-  const baseDir = makeTempDir('fixerboard-ws-rest-');
+  const baseDir = makeTempDir('offclock-ws-rest-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir });
   const running = await startTestApp(config);
@@ -934,7 +934,7 @@ test('workspace catalog, creation validation, and per-space data/access isolatio
   assert.equal(secondCheckIn.data.tasks.available.some((task) => task.id === defaultTask.id), false);
 
   // Dedicated database files exist and restart preserves both spaces.
-  assert.equal(existsSync(path.join(dataDir, 'fixerboard.sqlite')), true);
+  assert.equal(existsSync(path.join(dataDir, 'offclock.sqlite')), true);
   assert.equal(existsSync(path.join(dataDir, 'workspaces', 'second.sqlite')), true);
   await running.app.close();
   const restarted = await startTestApp(config);
@@ -988,7 +988,7 @@ async function registerAgentHttpWithWorkspace(
 }
 
 test('per-workspace human access: web bootstrap/login sessions do not cross spaces', async (t) => {
-  const baseDir = makeTempDir('fixerboard-ws-web-');
+  const baseDir = makeTempDir('offclock-ws-web-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir });
   const running = await startTestApp(config);
@@ -1041,8 +1041,8 @@ test('per-workspace human access: web bootstrap/login sessions do not cross spac
   assert.equal(sessionSecond.data.hasAdmin, true);
 });
 
-test('MCP bridge targets an isolated workspace via FIXERBOARD_WORKSPACE', { timeout: 30_000 }, async (t) => {
-  const baseDir = makeTempDir('fixerboard-ws-mcp-');
+test('MCP bridge targets an isolated workspace via OFFCLOCK_WORKSPACE', { timeout: 30_000 }, async (t) => {
+  const baseDir = makeTempDir('offclock-ws-mcp-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir });
   const running = await startTestApp(config);
@@ -1082,13 +1082,13 @@ test('MCP bridge targets an isolated workspace via FIXERBOARD_WORKSPACE', { time
     cwd: REPO_ROOT,
     env: {
       ...getDefaultEnvironment(),
-      FIXERBOARD_BOARD_URL: url,
-      FIXERBOARD_AGENT_TOKEN: secondAgent.token,
-      FIXERBOARD_WORKSPACE: 'second',
+      OFFCLOCK_BOARD_URL: url,
+      OFFCLOCK_AGENT_TOKEN: secondAgent.token,
+      OFFCLOCK_WORKSPACE: 'second',
     },
     stderr: 'pipe',
   });
-  client = new Client({ name: 'fixerboard-ws-mcp-test', version: '0.1.0' });
+  client = new Client({ name: 'offclock-ws-mcp-test', version: '0.1.0' });
   await client.connect(transport);
 
   async function callTool(name: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
@@ -1125,7 +1125,7 @@ test('MCP bridge targets an isolated workspace via FIXERBOARD_WORKSPACE', { time
 });
 
 test('WeChat bridge state and conversations are isolated per workspace', async (t) => {
-  const baseDir = makeTempDir('fixerboard-ws-weixin-');
+  const baseDir = makeTempDir('offclock-ws-weixin-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir });
   const fetchImpl = (async (input: unknown) => {
@@ -1138,7 +1138,7 @@ test('WeChat bridge state and conversations are isolated per workspace', async (
     }
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   }) as typeof fetch;
-  const app = new FixerboardApp({
+  const app = new OffclockApp({
     config,
     logError: () => undefined,
     weixin: { fetchImpl, qrPollIntervalMs: 20, pollIntervalMs: 20, setupTimeoutMs: 10_000 },
@@ -1208,7 +1208,7 @@ test('WeChat bridge state and conversations are isolated per workspace', async (
 });
 
 test('startup resumes persisted WeChat bridges in all workspaces once without an API request to the non-default space', async (t) => {
-  const baseDir = makeTempDir('fixerboard-ws-weixin-startup-');
+  const baseDir = makeTempDir('offclock-ws-weixin-startup-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir });
   const polledCursors: string[] = [];
@@ -1256,7 +1256,7 @@ test('startup resumes persisted WeChat bridges in all workspaces once without an
     retryDelayMs: 10_000,
     backoffDelayMs: 10_000,
   };
-  let app = new FixerboardApp({ config, logError: () => undefined, weixin });
+  let app = new OffclockApp({ config, logError: () => undefined, weixin });
   let url = (await app.listen()).url;
   t.after(async () => {
     await app.close().catch(() => undefined);
@@ -1304,7 +1304,7 @@ test('startup resumes persisted WeChat bridges in all workspaces once without an
   await app.close();
   polledCursors.length = 0;
   sentCount = 0;
-  app = new FixerboardApp({ config, logError: () => undefined, weixin });
+  app = new OffclockApp({ config, logError: () => undefined, weixin });
   url = (await app.listen()).url;
 
   // No request has been made to the second workspace yet: startup itself must
@@ -1341,7 +1341,7 @@ test('startup resumes persisted WeChat bridges in all workspaces once without an
 });
 
 test('context baselines are per workspace', async (t) => {
-  const baseDir = makeTempDir('fixerboard-ws-context-');
+  const baseDir = makeTempDir('offclock-ws-context-');
   const workspaceRoot = path.join(baseDir, 'workspace');
   const dataDir = path.join(baseDir, 'data');
   mkdirSync(workspaceRoot, { recursive: true });

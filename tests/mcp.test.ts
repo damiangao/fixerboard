@@ -83,7 +83,7 @@ function spawnBoardServer(env: Record<string, string>): {
   }, 10_000);
   proc.stdout.on('data', (chunk: Buffer) => {
     stdout += chunk.toString('utf8');
-    const match = /Fixerboard listening on (http:\/\/\S+)/.exec(stdout);
+    const match = /offclock listening on (http:\/\/\S+)/.exec(stdout);
     if (match && !settled) {
       settled = true;
       clearTimeout(timer);
@@ -142,9 +142,9 @@ async function stopChild(proc: ChildProcess): Promise<void> {
   });
 }
 
-test('MCP stdio bridge without FIXERBOARD_AGENT_TOKEN fails on stderr with no stdout logs', () => {
+test('MCP stdio bridge without OFFCLOCK_AGENT_TOKEN fails on stderr with no stdout logs', () => {
   const env = { ...getDefaultEnvironment() };
-  delete env.FIXERBOARD_AGENT_TOKEN;
+  delete env.OFFCLOCK_AGENT_TOKEN;
   const result = spawnSync(process.execPath, [path.join(REPO_ROOT, 'src', 'mcp-server.ts')], {
     cwd: REPO_ROOT,
     env,
@@ -153,14 +153,14 @@ test('MCP stdio bridge without FIXERBOARD_AGENT_TOKEN fails on stderr with no st
   });
   assert.notEqual(result.status, 0);
   assert.equal(result.stdout, '');
-  assert.match(result.stderr, /FIXERBOARD_AGENT_TOKEN is required/);
+  assert.match(result.stderr, /OFFCLOCK_AGENT_TOKEN is required/);
 });
 
 test(
   'official MCP SDK client works against the spawned stdio bridge and live REST board: tasks, leases, mail, check-in, and context',
   { timeout: 30_000 },
   async (t) => {
-    const baseDir = makeTempDir('fixerboard-mcp-');
+    const baseDir = makeTempDir('offclock-mcp-');
     const dataDir = path.join(baseDir, 'data');
     const workspaceRoot = path.join(baseDir, 'workspace');
     mkdirSync(workspaceRoot, { recursive: true });
@@ -169,11 +169,11 @@ test(
     writeFileSync(path.join(workspaceRoot, '.env'), 'MCP_SECRET=do-not-leak\n');
 
     const server = spawnBoardServer({
-      FIXERBOARD_PORT: '0',
-      FIXERBOARD_HOST: '127.0.0.1',
-      FIXERBOARD_DATA_DIR: dataDir,
-      FIXERBOARD_ADMIN_TOKEN: TEST_ADMIN_TOKEN,
-      FIXERBOARD_WORKSPACE_ROOT: workspaceRoot,
+      OFFCLOCK_PORT: '0',
+      OFFCLOCK_HOST: '127.0.0.1',
+      OFFCLOCK_DATA_DIR: dataDir,
+      OFFCLOCK_ADMIN_TOKEN: TEST_ADMIN_TOKEN,
+      OFFCLOCK_WORKSPACE_ROOT: workspaceRoot,
     });
 
     let transport: StdioClientTransport | null = null;
@@ -201,15 +201,15 @@ test(
       cwd: REPO_ROOT,
       env: {
         ...getDefaultEnvironment(),
-        FIXERBOARD_BOARD_URL: boardUrl,
-        FIXERBOARD_AGENT_TOKEN: alice.token,
+        OFFCLOCK_BOARD_URL: boardUrl,
+        OFFCLOCK_AGENT_TOKEN: alice.token,
       },
       stderr: 'pipe',
     });
     transport.stderr?.on('data', (chunk: Buffer) => {
       bridgeStderr += chunk.toString('utf8');
     });
-    client = new Client({ name: 'fixerboard-mcp-integration-test', version: '0.1.0' });
+    client = new Client({ name: 'offclock-mcp-integration-test', version: '0.1.0' });
     await client.connect(transport);
 
     const toolCalls: Array<{ name: string; pending: unknown; isError: boolean }> = [];
@@ -304,7 +304,7 @@ test(
     const goalClaim = await callTool('claim_task', { taskId: goalId, leaseSeconds: 60 });
     assert.equal(goalClaim.isError, false);
     const goalLease = (goalClaim.payload.lease as { token: string }).token;
-    assert.match(goalLease, /^fb_lease_/);
+    assert.match(goalLease, /^offclock_lease_/);
     assert.equal((goalClaim.payload.lease as { generation: number }).generation, 1);
     assert.equal((goalClaim.payload.task as { status: string }).status, 'in_progress');
     assert.equal(JSON.stringify(goalClaim.payload.task).includes(goalLease), false);
@@ -476,6 +476,6 @@ test(
       assert.equal(serverStderr.includes(secret), false, 'server stderr leaked a token');
       assert.equal(bridgeStderr.includes(secret), false, 'bridge stderr leaked a token');
     }
-    assert.match(serverStdout, /Fixerboard listening on http:\/\/127\.0\.0\.1:\d+/);
+    assert.match(serverStdout, /offclock listening on http:\/\/127\.0\.0\.1:\d+/);
   },
 );

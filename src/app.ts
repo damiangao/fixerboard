@@ -8,6 +8,8 @@ import {
   readCookie,
   serializeClearSessionCookie,
   serializeSessionCookie,
+  LEGACY_SESSION_COOKIE_NAME,
+  LEGACY_SESSION_HEADER_NAME,
   SESSION_COOKIE_NAME,
   SESSION_HEADER_NAME,
 } from './auth.ts';
@@ -26,7 +28,7 @@ import {
 import { ContextService } from './context.ts';
 import { HttpError, conflict, forbidden, isHttpError, unauthorized, validationError } from './errors.ts';
 import { OffclockService } from './offclock.ts';
-import { BoardStore, DEFAULT_WORKSPACE_ID, WORKSPACE_HEADER_NAME } from './store.ts';
+import { BoardStore, DEFAULT_WORKSPACE_ID, LEGACY_WORKSPACE_HEADER_NAME, WORKSPACE_HEADER_NAME } from './store.ts';
 import type { WorkspaceMeta } from './store.ts';
 import {
   assertWorkspaceDbFileAbsent,
@@ -58,7 +60,7 @@ const STATIC_FILES: Record<string, { file: string; contentType: string }> = {
   '/favicon.svg': { file: 'favicon.svg', contentType: 'image/svg+xml; charset=utf-8' },
 };
 
-export interface FixerboardAppOptions {
+export interface OffclockAppOptions {
   config: BoardConfig;
   now?: () => number;
   logError?: (error: unknown) => void;
@@ -85,7 +87,7 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-export class FixerboardApp {
+export class OffclockApp {
   readonly config: BoardConfig;
   readonly store: BoardStore;
   readonly board: BoardService;
@@ -112,9 +114,9 @@ export class FixerboardApp {
   private activeHandlers = 0;
   private drainWaiters: Array<() => void> = [];
 
-  constructor(options: FixerboardAppOptions) {
+  constructor(options: OffclockAppOptions) {
     this.config = options.config;
-    this.logError = options.logError ?? ((error) => console.error('[fixerboard] Unexpected error:', error));
+    this.logError = options.logError ?? ((error) => console.error('[offclock] Unexpected error:', error));
     this.nowFn = options.now ?? (() => Date.now());
     this.runtimeParams = {
       dataDir: this.config.dataDir,
@@ -351,7 +353,7 @@ export class FixerboardApp {
   }
 
   private workspaceIdFromRequest(req: IncomingMessage): string {
-    const raw = this.headerValue(req, WORKSPACE_HEADER_NAME);
+    const raw = this.headerValue(req, WORKSPACE_HEADER_NAME) ?? this.headerValue(req, LEGACY_WORKSPACE_HEADER_NAME);
     if (raw === undefined) return DEFAULT_WORKSPACE_ID;
     const workspaceId = raw.trim();
     if (!isValidWorkspaceId(workspaceId)) {
@@ -461,7 +463,7 @@ export class FixerboardApp {
     };
     // Resolve the target workspace before routing. No header means the
     // default (V1) workspace, exactly as legacy clients expect; an explicit
-    // x-fixerboard-workspace header selects that workspace's dedicated
+    // x-offclock-workspace header selects that workspace's dedicated
     // store set. Unknown ids fail here with 404 workspace_not_found.
     let runtime: WorkspaceRuntime | null = null;
     try {
@@ -512,14 +514,16 @@ export class FixerboardApp {
       if (!actor) throw unauthorized();
       return { actor, session: null, viaCookie: false };
     }
-    const cookieToken = readCookie(req.headers.cookie, SESSION_COOKIE_NAME);
+    const cookieToken =
+      readCookie(req.headers.cookie, SESSION_COOKIE_NAME) ??
+      readCookie(req.headers.cookie, LEGACY_SESSION_COOKIE_NAME);
     if (!cookieToken) {
       if (options.required) throw unauthorized('Missing session cookie or bearer token');
       return null;
     }
     const result = runtime.accounts.authenticateSession(cookieToken);
     if (!result) throw unauthorized('Invalid or expired session');
-    const rawHeader = req.headers[SESSION_HEADER_NAME];
+    const rawHeader = req.headers[SESSION_HEADER_NAME] ?? req.headers[LEGACY_SESSION_HEADER_NAME];
     const headerSessionId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
     if (headerSessionId !== undefined && headerSessionId !== '' && headerSessionId !== result.session.id) {
       throw new HttpError(401, 'session_changed', 'Session changed in another tab; reload to continue');
@@ -858,12 +862,14 @@ export class FixerboardApp {
     if (pathname === '/api/auth/logout') {
       if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
       this.assertSameOrigin(req);
-      const cookieToken = readCookie(req.headers.cookie, SESSION_COOKIE_NAME);
+      const cookieToken =
+      readCookie(req.headers.cookie, SESSION_COOKIE_NAME) ??
+      readCookie(req.headers.cookie, LEGACY_SESSION_COOKIE_NAME);
       let revoked = false;
       if (cookieToken) {
         const current = rt.accounts.authenticateSession(cookieToken);
         if (current) {
-          const rawHeader = req.headers[SESSION_HEADER_NAME];
+          const rawHeader = req.headers[SESSION_HEADER_NAME] ?? req.headers[LEGACY_SESSION_HEADER_NAME];
           const headerSessionId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
           if (headerSessionId !== undefined && headerSessionId !== '' && headerSessionId !== current.session.id) {
             throw new HttpError(401, 'session_changed', 'Session changed in another tab; reload to continue');
@@ -882,7 +888,10 @@ export class FixerboardApp {
 
     if (pathname === '/api/auth/session') {
       if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
-      const hasAuth = Boolean(req.headers.authorization) || readCookie(req.headers.cookie, SESSION_COOKIE_NAME) !== null;
+      const hasAuth =
+        Boolean(req.headers.authorization) ||
+        readCookie(req.headers.cookie, SESSION_COOKIE_NAME) !== null ||
+        readCookie(req.headers.cookie, LEGACY_SESSION_COOKIE_NAME) !== null;
       if (!hasAuth) {
         sendJson(200, this.unauthenticatedAuthState(rt, req));
         return;
@@ -920,7 +929,7 @@ export class FixerboardApp {
         200,
         {
           ok: true,
-          service: 'fixerboard',
+          service: 'offclock',
           version: this.config.version,
           time: iso(rt.board.nowMs()),
           contextEnabled: rt.context.enabled,
@@ -1050,7 +1059,7 @@ export class FixerboardApp {
           skillDir: this.config.skillDir,
           installerPath,
           installDryRunCommand: `node ${shellQuote(installerPath)} --dry-run`,
-          installTargetCommandTemplate: `node ${shellQuote(installerPath)} --target <your-harness-skills-dir>/fixerboard`,
+          installTargetCommandTemplate: `node ${shellQuote(installerPath)} --target <your-harness-skills-dir>/offclock`,
           limits: {
             maxBodyBytes: MAX_BODY_BYTES,
             contextMaxBytes: this.config.contextMaxBytes,
