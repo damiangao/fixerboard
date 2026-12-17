@@ -87,6 +87,10 @@ Open <http://127.0.0.1:4317>.
 
 Node 24 prints a harmless `ExperimentalWarning` for the built-in `node:sqlite` module.
 
+### Upgrading from an earlier version
+
+Stop the server and back up the whole data directory first. Existing deployments keep working without any data move: `OFFCLOCK_*` variables win and the earlier `FIXERBOARD_*` names still work as fallback, an existing `./.fixerboard/` directory is used when it holds the board (its `fixerboard.sqlite` database is opened in place, never renamed), and a pre-existing session cookie keeps working until the next sign-in or sign-out clears it. If both `./.offclock/` and `./.fixerboard/` contain a database — or both database files sit in one directory — the server refuses to start and names the conflicting paths; keep the one you want, remove or rename the other (or set `OFFCLOCK_DATA_DIR` explicitly), and start again.
+
 ### First sign-in and members
 
 - **Local first admin:** open the board while no admin exists and complete **Create your admin account**. First-admin creation in the browser is deliberately local-loopback-only.
@@ -185,7 +189,7 @@ All configuration is environment variables. `.env.example` is a reference; `npm 
 | `npm test` | Run the Node test suite (domain, HTTP, accounts, chat, context, offclock, MCP, WeChat fixtures, scripts, UI helpers). |
 | `npm run bootstrap-admin` | Create the first human admin from the CLI. Use `npm run --silent bootstrap-admin` to suppress npm's banner. |
 | `npm run token` | Print the active admin bearer token to stdout (`npm run --silent token`). |
-| `npm run install-skill -- --dry-run` | Preview skill installation; add `--target <dir>` to install. |
+| `npm run install-skill -- --dry-run` | Preview skill installation; re-run without `--dry-run` (with `--target <dir>`) to install. |
 
 ## Testing
 

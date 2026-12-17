@@ -87,6 +87,10 @@ OFFCLOCK_WORKSPACE_ROOT="$PWD" npm start
 
 Node 24 会对内置 `node:sqlite` 模块打印一条无害的 `ExperimentalWarning`。
 
+### 从旧版升级
+
+请先停止服务并备份整个数据目录。已有部署无需迁移任何数据即可继续使用：`OFFCLOCK_*` 变量优先，旧的 `FIXERBOARD_*` 名称仍可作为回退；如果 `./.fixerboard/` 目录里已有看板，会继续使用该目录（其中的 `fixerboard.sqlite` 就地打开，永不改名）；已有的会话 Cookie 在下次登录或退出前仍可使用，之后会被清除。如果 `./.offclock/` 和 `./.fixerboard/` 里都包含数据库——或同一目录内同时存在两个数据库文件——服务会拒绝启动并指出冲突路径；请保留你需要的那一份，删除或改名另一份（或显式设置 `OFFCLOCK_DATA_DIR`），再重新启动。
+
 ### 首次登录与成员
 
 - **本地首位管理员：** 没有管理员时打开看板，直接填写创建管理员账号表单即可。浏览器创建首位管理员仅允许在本机回环部署下进行。
@@ -185,7 +189,7 @@ npm start
 | `npm test` | 运行 Node 测试套件（领域、HTTP、账号、聊天、上下文、offclock、MCP、微信模拟、脚本、界面辅助）。 |
 | `npm run bootstrap-admin` | 通过命令行创建首位管理员；使用 `npm run --silent bootstrap-admin` 可去掉 npm 输出前缀。 |
 | `npm run token` | 将当前管理员 Bearer Token 输出到 stdout（`npm run --silent token`）。 |
-| `npm run install-skill -- --dry-run` | 预览 Skill 安装；加上 `--target <dir>` 才实际复制。 |
+| `npm run install-skill -- --dry-run` | 预览 Skill 安装；去掉 `--dry-run`（并加上 `--target <dir>`）才实际复制。 |
 
 ## 测试
 
