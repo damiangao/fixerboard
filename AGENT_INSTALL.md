@@ -124,6 +124,8 @@ bridge runs with Node's native TypeScript stripping; there is no build step.
    UI), using the **absolute local path** of the installed bridge. Adapt
    this shape to the host; do not copy it blindly into a different format:
 
+   Default workspace (valid JSON, copy as-is after replacing the placeholders):
+
    ```json
    {
      "mcpServers": {
@@ -133,14 +135,33 @@ bridge runs with Node's native TypeScript stripping; there is no build step.
          "env": {
            "OFFCLOCK_BOARD_URL": "<reachable-board-url>",
            "OFFCLOCK_AGENT_TOKEN": "<agent-only-token, entered directly here — never via chat>"
-           // Add "OFFCLOCK_WORKSPACE": "<workspace-id>" only when the agent
-           // token was registered in a non-default board workspace; unset
-           // targets the default workspace.
          }
        }
      }
    }
    ```
+
+   Non-default workspace: when the agent token was registered in a
+   non-default board workspace, add the workspace entry to `env`
+   (also valid JSON):
+
+   ```json
+   {
+     "mcpServers": {
+       "offclock": {
+         "command": "node",
+         "args": ["<install-dir>/src/mcp-server.ts"],
+         "env": {
+           "OFFCLOCK_BOARD_URL": "<reachable-board-url>",
+           "OFFCLOCK_AGENT_TOKEN": "<agent-only-token, entered directly here — never via chat>",
+           "OFFCLOCK_WORKSPACE": "<workspace-id>"
+         }
+       }
+     }
+   }
+   ```
+
+   Unset `OFFCLOCK_WORKSPACE` targets the default workspace.
 
    `<install-dir>` is the absolute path chosen in step 2 on *this* machine —
    never a path from the board server's machine. The token must already have
@@ -151,8 +172,10 @@ bridge runs with Node's native TypeScript stripping; there is no build step.
 9. **Reload the host and verify.** Reload or restart the host so it picks up
    the skill and MCP config, confirm `offclock` appears in its skill/tool
    list, then call `board_health` and `check_in`. Report the actual results:
-   health status (including the reported workspace, which must match the
-   workspace the agent token belongs to), pending-mail count, and how many
+   health status (for a workspace-capable server, including the reported
+   workspace, which must match the workspace the agent token belongs to;
+   a single-workspace server has no workspace field and that is expected),
+   pending-mail count, and how many
    available tasks `check_in` returned (up to 20). Never include any token in the report. If
    a tool is missing or a call errors, explain which tool or step failed and
    why, without exposing sensitive values.

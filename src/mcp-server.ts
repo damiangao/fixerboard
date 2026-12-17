@@ -25,20 +25,12 @@ interface BridgeConfig {
 
 const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
-/** OFFCLOCK_* wins; the earlier FIXERBOARD_* name still works. */
-function bridgeEnvValue(env: NodeJS.ProcessEnv, next: string, legacy: string): string | undefined {
-  const value = env[next];
-  if (value !== undefined && value !== '') return value;
-  const fallback = env[legacy];
-  return fallback !== undefined && fallback !== '' ? fallback : value;
-}
-
 function loadBridgeConfig(env: NodeJS.ProcessEnv): BridgeConfig {
-  const token = bridgeEnvValue(env, 'OFFCLOCK_AGENT_TOKEN', 'FIXERBOARD_AGENT_TOKEN');
+  const token = env.OFFCLOCK_AGENT_TOKEN;
   if (!token || token.trim().length === 0) {
     throw new Error('OFFCLOCK_AGENT_TOKEN is required');
   }
-  const rawUrl = bridgeEnvValue(env, 'OFFCLOCK_BOARD_URL', 'FIXERBOARD_BOARD_URL')?.trim() || DEFAULT_BOARD_URL;
+  const rawUrl = env.OFFCLOCK_BOARD_URL?.trim() || DEFAULT_BOARD_URL;
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -57,8 +49,8 @@ function loadBridgeConfig(env: NodeJS.ProcessEnv): BridgeConfig {
   const basePath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
   // Workspace targeting: when OFFCLOCK_WORKSPACE is set, every board
   // request carries the workspace header; unset targets the default
-  // workspace. The earlier FIXERBOARD_WORKSPACE name still works.
-  const rawWorkspace = bridgeEnvValue(env, 'OFFCLOCK_WORKSPACE', 'FIXERBOARD_WORKSPACE')?.trim();
+  // workspace.
+  const rawWorkspace = env.OFFCLOCK_WORKSPACE?.trim();
   let workspace: string | undefined;
   if (rawWorkspace) {
     if (rawWorkspace.length > 64 || !WORKSPACE_ID_PATTERN.test(rawWorkspace)) {
