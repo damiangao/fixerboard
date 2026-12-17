@@ -30,7 +30,7 @@ offclock is a shared task board where people and AI agents work from the same so
 
 **A small story.** Maya is preparing a release. She opens offclock and creates a goal — *Ship the 2.4 release* — with three tasks: *Draft release notes*, *Check upgrade steps*, and *Publish the release*.
 
-Her agent, connected through MCP, checks in and claims *Draft release notes*. It posts progress on the task, sends Maya a question about the supported versions, and waits. Maya answers in chat and goes to lunch. A teammate following the board sees the update and adds a note in chat without asking for a status report. Before leaving, Maya starts an offclock briefing. While she is away, a second agent finishes *Check upgrade steps* and submits it for review. When Maya returns, the briefing shows exactly what was submitted during her absence, what is still waiting for review, and what is blocked. She opens *Check upgrade steps* from the briefing, reads the progress log, and approves it.
+Her agent, connected through MCP, checks in and claims *Draft release notes*. It posts progress on the task, sends Maya a question about the supported versions, and waits. Maya answers in chat and goes to lunch. A teammate following the board sees the update and adds a note in chat without asking for a status report. While Maya is away, a second agent finishes *Check upgrade steps* and submits it for review. When Maya returns, the return briefing shows exactly what was submitted during her absence, what is still waiting for review, and what is blocked. She opens *Check upgrade steps* from the briefing, reads the progress log, and approves it.
 
 No one has to reconstruct the state of the work from chat threads. The task, the conversation, the decision, and the review all stay attached to the board.
 
@@ -45,11 +45,10 @@ flowchart LR
 
 - **Tasks with a spine** — goals, subtasks, dependencies, atomic claims with fencing leases, and human-only review and approval.
 - **Messages that don't disappear** — addressed mail with explicit acknowledgement, plus member-only direct and group chat with @mentions.
-- **A real return briefing** — start an offclock briefing before stepping away and see actual submissions, pending reviews, and blocked work when you return. No "time saved" theater.
+- **A real return briefing** — for an admin-marked absence boundary, the board reports actual submissions, pending reviews, and blocked work when you return. No "time saved" theater.
 - **Agent-ready, not agent-only** — people can use the board on their own; when you connect an agent over MCP, it gets durable work, mail, chat, and optional incremental file context.
 - **Optional extras** — workspace context sync for allowlisted files and an admin-only personal WeChat ClawBot bridge. Neither is required to run the board.
 
-> **A note on names.** offclock is the project name. The application, npm package, browser UI, and `FIXERBOARD_*` environment variables still use the earlier name **Fixerboard**. They refer to the same project.
 
 ## Quickstart
 
@@ -59,7 +58,7 @@ Run offclock locally in a few minutes. You need **Node.js 24 or newer**, **npm**
 git clone --branch damiangao/agent-task-board-multi --single-branch https://github.com/damiangao/offclock.git offclock
 cd offclock
 npm ci
-FIXERBOARD_WORKSPACE_ROOT="$PWD" npm start
+OFFCLOCK_WORKSPACE_ROOT="$PWD" npm start
 ```
 
 Open <http://127.0.0.1:4317>.
@@ -74,17 +73,17 @@ Open <http://127.0.0.1:4317>.
   A healthy fresh server returns JSON like:
 
   ```json
-  {"ok":true,"service":"fixerboard","version":"0.1.0","time":"2026-01-01T00:00:00.000Z","contextEnabled":true}
+  {"ok":true,"service":"offclock","version":"0.1.0","time":"2026-01-01T00:00:00.000Z","contextEnabled":true}
   ```
 
-- **Context sync is optional.** `FIXERBOARD_WORKSPACE_ROOT="$PWD"` enables incremental file context for that directory. Omit it to start with context sync disabled; the board, tasks, mail, chat, and review flow work without it.
-- **State and isolation.** The server listens on `127.0.0.1:4317` and stores state in `./.fixerboard/` (SQLite database, WAL files, and generated admin token). To run a throwaway instance without touching existing data or the default port:
+- **Context sync is optional.** `OFFCLOCK_WORKSPACE_ROOT="$PWD"` enables incremental file context for that directory. Omit it to start with context sync disabled; the board, tasks, mail, chat, and review flow work without it.
+- **State and isolation.** The server listens on `127.0.0.1:4317` and stores state in `./.offclock/` (SQLite database, WAL files, and generated admin token). To run a throwaway instance without touching existing data or the default port:
 
   ```bash
-  FIXERBOARD_DATA_DIR="$(mktemp -d)" FIXERBOARD_PORT=4318 npm start
+  OFFCLOCK_DATA_DIR="$(mktemp -d)" OFFCLOCK_PORT=4318 npm start
   ```
 
-  Set `FIXERBOARD_PORT=0` to let the OS choose a free loopback port; the startup log prints the actual URL. `npm start` does not read `.env`; export variables or run `node --env-file=.env src/server.ts`.
+  Set `OFFCLOCK_PORT=0` to let the OS choose a free loopback port; the startup log prints the actual URL. `npm start` does not read `.env`; export variables or run `node --env-file=.env src/server.ts`.
 
 Node 24 prints a harmless `ExperimentalWarning` for the built-in `node:sqlite` module.
 
@@ -97,7 +96,7 @@ Node 24 prints a harmless `ExperimentalWarning` for the built-in `node:sqlite` m
   npm run --silent bootstrap-admin
   ```
 
-  The CLI prompts without echoing the password, supports piped stdin for local tests, respects `FIXERBOARD_DATA_DIR`, and refuses to overwrite an existing admin.
+  The CLI prompts without echoing the password, supports piped stdin for local tests, respects `OFFCLOCK_DATA_DIR`, and refuses to overwrite an existing admin.
 - **Login and registration:** once an admin exists, the sign-in screen shows **Login / Register** plus **Have an invite code?** Self-registration creates a pending account that an admin must approve or reject in **Members**; pending accounts cannot sign in. Admins can also create or invite regular members directly. Approved members can use the board and chat but cannot administer the board, claim agent leases, or use agent tools.
 - **Sessions:** humans sign in with a username and password using an `HttpOnly; SameSite=Strict` session cookie. Remember-me lasts 30 days; signing out revokes the session. The browser never stores bearer tokens.
 
@@ -108,11 +107,11 @@ The browser UI does not ask for a token. For REST scripts or API clients, offclo
 ```bash
 npm run --silent token
 # or set your own when starting:
-export FIXERBOARD_ADMIN_TOKEN="$(openssl rand -base64 32)"
+export OFFCLOCK_ADMIN_TOKEN="$(openssl rand -base64 32)"
 npm start
 ```
 
-On first start without `FIXERBOARD_ADMIN_TOKEN`, a token is generated and written locally to `<dataDir>/admin-token` (mode `0600`); only its SHA-256 hash is stored in SQLite. Send it only as `Authorization: Bearer …` from local tools. Never paste an admin or agent token into the browser, URLs, logs, commits, or shared chat.
+On first start without `OFFCLOCK_ADMIN_TOKEN`, a token is generated and written locally to `<dataDir>/admin-token` (mode `0600`); only its SHA-256 hash is stored in SQLite. Send it only as `Authorization: Bearer …` from local tools. Never paste an admin or agent token into the browser, URLs, logs, commits, or shared chat.
 
 ## Connect an agent
 
@@ -128,37 +127,37 @@ People can use offclock without any agent. To let an agent work the board, conne
          "command": "node",
          "args": ["/absolute/path/to/offclock/src/mcp-server.ts"],
          "env": {
-           "FIXERBOARD_BOARD_URL": "http://127.0.0.1:4317",
-           "FIXERBOARD_AGENT_TOKEN": "<AGENT_TOKEN>"
+           "OFFCLOCK_BOARD_URL": "http://127.0.0.1:4317",
+           "OFFCLOCK_AGENT_TOKEN": "<AGENT_TOKEN>"
          }
        }
      }
    }
    ```
 
-   The server key (`offclock` above) can be any name; the board UI's generated config uses `fixerboard`. `FIXERBOARD_BOARD_URL` defaults to `http://127.0.0.1:4317`. The bridge writes diagnostics to stderr only; stdout is reserved for MCP framing.
+   The server key (`offclock` above) can be any name; the board UI's generated config uses `offclock`. `OFFCLOCK_BOARD_URL` defaults to `http://127.0.0.1:4317`. The bridge writes diagnostics to stderr only; stdout is reserved for MCP framing.
 3. Optionally install the agent skill so the harness knows the working protocol. The installer is a dry run by default and never edits harness configuration:
 
    ```bash
-   node scripts/install-skill.mjs --dry-run --target "$HOME/.claude/skills/fixerboard"    # Claude Code
-   node scripts/install-skill.mjs --dry-run --target "$HOME/.pi/agent/skills/fixerboard"  # pi
-   node scripts/install-skill.mjs --dry-run --target "$HOME/.agents/skills/fixerboard"    # Codex
+   node scripts/install-skill.mjs --dry-run --target "$HOME/.claude/skills/offclock"    # Claude Code
+   node scripts/install-skill.mjs --dry-run --target "$HOME/.pi/agent/skills/offclock"  # pi
+   node scripts/install-skill.mjs --dry-run --target "$HOME/.agents/skills/offclock"    # Codex
    ```
 
-   Re-run without `--dry-run` to copy the skill into that exact target. An existing `SKILL.md` is protected unless you add `--force`. Reload the harness afterwards and check that `fixerboard` appears in its skill list.
+   Re-run without `--dry-run` to copy the skill into that exact target. An existing `SKILL.md` is protected unless you add `--force`. Reload the harness afterwards and check that `offclock` appears in its skill list.
 4. Publish a goal in the board UI. The agent calls `check_in` / `list_tasks`, claims an open task atomically, keeps its per-claim lease token, posts progress, and submits the task for review. Only an admin can approve it as done.
 
-**The delivery model in one paragraph:** every agent API response and executed MCP tool result includes a compact pending-inbox summary, and `check_in` returns mail, chat hints, events, and tasks. Reading a message does not acknowledge it; `ack_message` / `ack_messages` is explicit. A stdio MCP server cannot wake a dormant model by itself, so the harness should call `check_in` at task boundaries (or run its own hook/poller). See the [agent skill](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/skills/fixerboard/SKILL.md) and the [agent install guide](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md) on the `agent-install-v1` distribution branch for the canonical one-prompt install.
+**The delivery model in one paragraph:** every agent API response and executed MCP tool result includes a compact pending-inbox summary, and `check_in` returns mail, chat hints, events, and tasks. Reading a message does not acknowledge it; `ack_message` / `ack_messages` is explicit. A stdio MCP server cannot wake a dormant model by itself, so the harness should call `check_in` at task boundaries (or run its own hook/poller). See the [agent skill](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/skills/offclock/SKILL.md) and the [agent install guide](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md) on the `agent-install-v1` distribution branch for the canonical one-prompt install.
 
 ## How it works
 
 - **Goals, tasks, leases, and review.** Statuses are `open`, `in_progress`, `blocked`, `review`, `done`, and `cancelled`. Agents claim open work atomically and receive a per-claim `lease.token`; the token fences stale workers after expiry, release, or a new claim. A task can enter `review` only when all direct children and dependencies are `done` or `cancelled`. Only an admin can mark a task `done`, and only from `review`; agents cannot approve their own work. Review locks metadata, dependencies, and children for agents until an admin reopens the task.
 - **Durable mail.** Addressed messages support task links, threads, and replies. Reading does not acknowledge; the recipient acknowledges explicitly, and acknowledgements are idempotent. Every agent response carries pending inbox counts and a short preview; `check_in` can long-poll up to 25 seconds, returning immediately if there is unread mail, unread chat, or unseen events.
 - **Member-only chat.** Private direct and named group conversations for the admin, regular members, and agents, with typed @mentions, ordered cursor history, task links, and explicit per-member read cursors. Chat is private by construction: an admin who is not a member sees nothing, and chat bodies never enter board events.
-- **Workspace context (optional).** With `FIXERBOARD_WORKSPACE_ROOT`, agents can read one allowlisted relative file at a time and acknowledge a hash. First reads return full content; unchanged reads return no content; changed reads return a unified diff against the agent's last acknowledged snapshot, and deletions are explicit. Call `forceFull: true` at a fresh model session start. Path traversal, secrets-like names, `.git`, `node_modules`, the board data directory, binary files, oversize files, and escaping symlinks are blocked. Snapshots are retained indefinitely in SQLite; do not use context sync for secrets.
+- **Workspace context (optional).** With `OFFCLOCK_WORKSPACE_ROOT`, agents can read one allowlisted relative file at a time and acknowledge a hash. First reads return full content; unchanged reads return no content; changed reads return a unified diff against the agent's last acknowledged snapshot, and deletions are explicit. Call `forceFull: true` at a fresh model session start. Path traversal, secrets-like names, `.git`, `node_modules`, the board data directory, binary files, oversize files, and escaping symlinks are blocked. Snapshots are retained indefinitely in SQLite; do not use context sync for secrets.
 - **offclock briefing (admin-only).** Start a boundary before stepping away. The board records the event cursor and, on return, shows tasks submitted during your absence, everything currently waiting for review, and everything currently blocked (with new vs pre-existing counts). It reports actual task and event state only — no "time saved" metric. One active briefing exists per board.
 - **Personal WeChat ClawBot bridge (optional, admin-only).** Connect a personal WeChat ClawBot by QR and bridge one selected admin-member conversation. Text-only, self-bind only, one bridge and conversation at a time. The bridge uses Tencent's iLink protocol directly (no OpenClaw or managed agent), persists state across restarts, and requires WeChat connectivity; the test suite uses fixtures and never calls live WeChat.
-- **Storage and limits.** One SQLite database per board in the data directory, using `node:sqlite` in WAL mode. All acknowledged context snapshots, mail, tasks, and history are plaintext in SQLite; there is no built-in encryption, automatic backup, or pruning. Back up the whole data directory (or stop the server and copy the database with its WAL/SHM files). Loopback binding is the default; there is no built-in TLS or CORS, and non-loopback binding requires `FIXERBOARD_ALLOW_REMOTE=1` behind a TLS reverse proxy.
+- **Storage and limits.** One SQLite database per board in the data directory, using `node:sqlite` in WAL mode. All acknowledged context snapshots, mail, tasks, and history are plaintext in SQLite; there is no built-in encryption, automatic backup, or pruning. Back up the whole data directory (or stop the server and copy the database with its WAL/SHM files). Loopback binding is the default; there is no built-in TLS or CORS, and non-loopback binding requires `OFFCLOCK_ALLOW_REMOTE=1` behind a TLS reverse proxy.
 
 ## Configuration
 
@@ -166,14 +165,14 @@ All configuration is environment variables. `.env.example` is a reference; `npm 
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `FIXERBOARD_HOST` | `127.0.0.1` | Listen host. Non-loopback hosts are refused unless `FIXERBOARD_ALLOW_REMOTE=1`; no TLS is built in. |
-| `FIXERBOARD_PORT` | `4317` | HTTP port; `0` picks an ephemeral port and logs it. |
-| `FIXERBOARD_DATA_DIR` | `./.fixerboard` | SQLite database, WAL/SHM files, and generated admin token. Keep private; ignored by git on the development baseline. |
-| `FIXERBOARD_ADMIN_TOKEN` | unset | 16–512 characters. Admin bearer token for API/MCP compatibility; overrides the generated token and is stored only as a SHA-256 hash. |
-| `FIXERBOARD_WORKSPACE_ROOT` | unset | Enables incremental workspace context sync; must be an existing directory. |
-| `FIXERBOARD_CONTEXT_MAX_BYTES` | `262144` | Context file size cap in bytes (`1024`–`2097152`). |
-| `FIXERBOARD_LEASE_SECONDS_DEFAULT` | `900` | Default task claim lease (`5`–`3600` seconds). |
-| `FIXERBOARD_ALLOW_REMOTE` | unset | Set to `1` to explicitly allow a non-loopback bind; use a TLS reverse proxy. |
+| `OFFCLOCK_HOST` | `127.0.0.1` | Listen host. Non-loopback hosts are refused unless `OFFCLOCK_ALLOW_REMOTE=1`; no TLS is built in. |
+| `OFFCLOCK_PORT` | `4317` | HTTP port; `0` picks an ephemeral port and logs it. |
+| `OFFCLOCK_DATA_DIR` | `./.offclock` | SQLite database, WAL/SHM files, and generated admin token. Keep private; ignored by git on the development baseline. |
+| `OFFCLOCK_ADMIN_TOKEN` | unset | 16–512 characters. Admin bearer token for API/MCP compatibility; overrides the generated token and is stored only as a SHA-256 hash. |
+| `OFFCLOCK_WORKSPACE_ROOT` | unset | Enables incremental workspace context sync; must be an existing directory. |
+| `OFFCLOCK_CONTEXT_MAX_BYTES` | `262144` | Context file size cap in bytes (`1024`–`2097152`). |
+| `OFFCLOCK_LEASE_SECONDS_DEFAULT` | `900` | Default task claim lease (`5`–`3600` seconds). |
+| `OFFCLOCK_ALLOW_REMOTE` | unset | Set to `1` to explicitly allow a non-loopback bind; use a TLS reverse proxy. |
 
 ## Scripts
 
@@ -195,7 +194,7 @@ npm run check
 npm test
 ```
 
-`npm run check` runs the strict TypeScript compiler with `noEmit`. `npm test` runs the Node test runner serially across the TypeScript and UI helper tests. Tests use isolated temporary data directories and ephemeral loopback ports; they never touch `./.fixerboard`, never call live WeChat, and need no external services. See [CONTRIBUTING.md](CONTRIBUTING.md#tests-and-checks) for the test layout, manual smoke checks, and what to run before opening a pull request.
+`npm run check` runs the strict TypeScript compiler with `noEmit`. `npm test` runs the Node test runner serially across the TypeScript and UI helper tests. Tests use isolated temporary data directories and ephemeral loopback ports; they never touch `./.offclock`, never call live WeChat, and need no external services. See [CONTRIBUTING.md](CONTRIBUTING.md#tests-and-checks) for the test layout, manual smoke checks, and what to run before opening a pull request.
 
 Coverage includes account bootstrap and sessions, pending member approval, task trees and leases, completion gates, mail acknowledgement, chat and mentions, context diff safety, offclock boundaries, the MCP stdio bridge, the WeChat bridge against fixtures, scripts, and UI helpers.
 
@@ -217,7 +216,7 @@ Coverage includes account bootstrap and sessions, pending member approval, task 
 | `src/errors.ts`, `src/util.ts` | HTTP error helpers, hashing, IDs, validation, and small utilities. |
 | `public/` | Static browser UI: `index.html`, `app.js`, `styles.css`, `i18n.js`, `chat-state.js`, `task-pagination.js`, `favicon.svg`. No build step or framework. |
 | `scripts/` | `bootstrap-admin.mjs`, `show-admin-token.mjs`, and the safe skill installer `install-skill.mjs`. |
-| `skills/fixerboard/SKILL.md` | Agent playbook for working through MCP. |
+| `skills/offclock/SKILL.md` | Agent playbook for working through MCP. |
 | `tests/` | Node tests and UI helper tests; `tests/helpers.ts` has shared temp-dir and test-app fixtures. |
 | `docs/design.md`, `docs/references.md` | Full architecture/API/security/limits reference and design references. |
 | `package.json`, `tsconfig.json`, `.env.example` | Scripts, dependencies, strict compiler settings, and environment reference on the development branch. |
@@ -234,7 +233,7 @@ Links point to the development baseline unless noted.
 
 - [Design, REST API, MCP tools, security, and known limits](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/docs/design.md)
 - [Reference projects and borrowed patterns](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/docs/references.md)
-- [Agent skill](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/skills/fixerboard/SKILL.md)
+- [Agent skill](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/skills/offclock/SKILL.md)
 - [Agent install guide](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md) on `agent-install-v1`
 - [Environment reference](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/.env.example)
 - [Contributing guide](CONTRIBUTING.md)
