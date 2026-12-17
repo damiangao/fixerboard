@@ -108,7 +108,7 @@ test('dictionary: setup view covers both languages including the WeChat verify p
 });
 
 test('dictionary: setup install prompt is bilingual, points at the GitHub guide, and carries no local path or secret', () => {
-  const rawGuide = 'https://raw.githubusercontent.com/damiangao/offclock/agent-install-v1/AGENT_INSTALL.md';
+  const rawGuide = 'https://raw.githubusercontent.com/damiangao/offclock/main/AGENT_INSTALL.md';
   for (const locale of ['en', 'zh']) {
     const prompt = t(locale, 'setup.installPrompt');
     assert.ok(prompt.includes(rawGuide), `${locale} prompt must point at the canonical GitHub guide`);
@@ -129,13 +129,13 @@ test('dictionary: setup install prompt is bilingual, points at the GitHub guide,
 test('AGENT_INSTALL.md: canonical GitHub agent workflow, and the setup page prompt stays path-free', async () => {
   const guide = await readRepoFile('AGENT_INSTALL.md');
   assert.match(guide, /https:\/\/github\.com\/damiangao\/offclock/);
-  assert.match(guide, /agent-install-v1/);
-  assert.match(guide, /raw\.githubusercontent\.com\/damiangao\/offclock\/agent-install-v1\/AGENT_INSTALL\.md/);
+  assert.match(guide, /Branch: `main`/);
+  assert.match(guide, /raw\.githubusercontent\.com\/damiangao\/offclock\/main\/AGENT_INSTALL\.md/);
   assert.match(guide, /skills\/offclock\/SKILL\.md/, 'clear GitHub skill location');
   assert.match(guide, /src\/mcp-server\.ts/, 'clear GitHub MCP location');
   assert.match(guide, /src\/util\.ts/);
   assert.match(guide, /scripts\/install-skill\.mjs/);
-  assert.match(guide, /git clone --branch agent-install-v1 --single-branch/);
+  assert.match(guide, /git clone --branch main --single-branch/);
   assert.match(guide, /npm ci --omit=dev --ignore-scripts/);
   assert.match(guide, /Node\.js 24/);
   assert.match(guide, /board_health/);

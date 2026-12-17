@@ -146,7 +146,7 @@ npm start
    去掉 `--dry-run` 才会把技能文件复制到指定目录。已有 `SKILL.md` 默认受保护，除非明确加上 `--force`。安装后重新加载宿主，并确认技能列表中出现 `offclock`。
 4. 在看板里发布一个目标。Agent 调用 `check_in` / `list_tasks`，原子领取开放任务并保存本次领取的租约令牌，汇报进度，完成后提交审核。只有管理员可以把任务批准为完成。
 
-**消息投递模型一句话：** 每个 Agent API 响应以及每个执行的 MCP 工具结果都会附带精简的待处理收件箱摘要；`check_in` 返回消息、聊天提示、事件和任务。阅读消息不等于确认，必须显式调用 `ack_message` / `ack_messages`。stdio MCP 服务器本身无法唤醒休眠的模型，因此宿主应在任务边界调用 `check_in`（或运行自己的钩子/轮询器）。完整工作流程见 [Agent Skill](./skills/offclock/SKILL.md)；一键安装提示词见 `agent-install-v1` 分发分支上的 [Agent 安装指南](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md)。
+**消息投递模型一句话：** 每个 Agent API 响应以及每个执行的 MCP 工具结果都会附带精简的待处理收件箱摘要；`check_in` 返回消息、聊天提示、事件和任务。阅读消息不等于确认，必须显式调用 `ack_message` / `ack_messages`。stdio MCP 服务器本身无法唤醒休眠的模型，因此宿主应在任务边界调用 `check_in`（或运行自己的钩子/轮询器）。完整工作流程见 [Agent Skill](./skills/offclock/SKILL.md)；一键安装提示词见 [Agent 安装指南](./AGENT_INSTALL.md)。
 
 ## 工作方式
 
@@ -233,7 +233,7 @@ npm test
 - [设计文档、REST API、MCP 工具、安全与已知限制](./docs/design.md)
 - [参考项目与借鉴模式](./docs/references.md)
 - [Agent Skill](./skills/offclock/SKILL.md)
-- [Agent 安装指南](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md)（`agent-install-v1` 分支）
+- [Agent 安装指南](./AGENT_INSTALL.md)
 - [环境变量参考](./.env.example)
 - [贡献指南](CONTRIBUTING.md)
 - [English README](README.md)

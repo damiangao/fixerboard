@@ -146,7 +146,7 @@ People can use offclock without any agent. To let an agent work the board, conne
    Re-run without `--dry-run` to copy the skill into that exact target. An existing `SKILL.md` is protected unless you add `--force`. Reload the harness afterwards and check that `offclock` appears in its skill list.
 4. Publish a goal in the board UI. The agent calls `check_in` / `list_tasks`, claims an open task atomically, keeps its per-claim lease token, posts progress, and submits the task for review. Only an admin can approve it as done.
 
-**The delivery model in one paragraph:** every agent API response and executed MCP tool result includes a compact pending-inbox summary, and `check_in` returns mail, chat hints, events, and tasks. Reading a message does not acknowledge it; `ack_message` / `ack_messages` is explicit. A stdio MCP server cannot wake a dormant model by itself, so the harness should call `check_in` at task boundaries (or run its own hook/poller). See the [agent skill](./skills/offclock/SKILL.md) and the [agent install guide](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md) on the `agent-install-v1` distribution branch for the canonical one-prompt install.
+**The delivery model in one paragraph:** every agent API response and executed MCP tool result includes a compact pending-inbox summary, and `check_in` returns mail, chat hints, events, and tasks. Reading a message does not acknowledge it; `ack_message` / `ack_messages` is explicit. A stdio MCP server cannot wake a dormant model by itself, so the harness should call `check_in` at task boundaries (or run its own hook/poller). See the [agent skill](./skills/offclock/SKILL.md) and the [agent install guide](./AGENT_INSTALL.md) for the canonical one-prompt install.
 
 ## How it works
 
@@ -233,7 +233,7 @@ See the [contributing guide](CONTRIBUTING.md) to choose a branch, run tests, and
 - [Design, REST API, MCP tools, security, and known limits](./docs/design.md)
 - [Reference projects and borrowed patterns](./docs/references.md)
 - [Agent skill](./skills/offclock/SKILL.md)
-- [Agent install guide](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md) on `agent-install-v1`
+- [Agent install guide](./AGENT_INSTALL.md)
 - [Environment reference](./.env.example)
 - [Contributing guide](CONTRIBUTING.md)
 - [Chinese README](README.zh-CN.md)
