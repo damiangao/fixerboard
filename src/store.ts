@@ -324,36 +324,28 @@ export const DEFAULT_DB_FILE_NAME = 'offclock.sqlite';
 export const LEGACY_DB_FILE_NAME = 'fixerboard.sqlite';
 
 /**
- * Move a pre-rename database (and its SQLite sidecars) to the new
- * file name so an upgrade keeps its data instead of starting an
- * empty board. Best effort: when a rename fails the legacy file is
- * opened under its old name instead, so data is preserved either way.
+ * Resolve the database path on disk. Databases are never renamed at
+ * startup: when only the pre-rename file exists, SQLite opens that
+ * path in place (including its WAL), so un-checkpointed data stays
+ * visible and concurrent processes keep working. New installs create
+ * the new file name. Two different database files in one directory
+ * are ambiguous and are refused instead of silently picking one.
  */
-export function migrateLegacyDbFile(dataDir: string, dbFileName: string): void {
-  if (dataDir === ':memory:' || dbFileName !== DEFAULT_DB_FILE_NAME) return;
-  const nextPath = path.join(dataDir, dbFileName);
-  const legacyPath = path.join(dataDir, LEGACY_DB_FILE_NAME);
-  if (existsSync(nextPath) || !existsSync(legacyPath)) return;
-  for (const suffix of ['', '-wal', '-shm', '-journal']) {
-    const from = `${legacyPath}${suffix}`;
-    if (!existsSync(from)) continue;
-    try {
-      renameSync(from, `${nextPath}${suffix}`);
-    } catch {
-      // Keep using the legacy file under its old name.
-      return;
-    }
-  }
-}
-
-/** Resolve the database path on disk, preferring the new name. */
 export function resolveDbPath(dataDir: string, dbFileName: string = DEFAULT_DB_FILE_NAME): string {
   if (dataDir === ':memory:') return ':memory:';
   const nextPath = path.join(dataDir, dbFileName);
   if (dbFileName !== DEFAULT_DB_FILE_NAME) return nextPath;
-  if (existsSync(nextPath)) return nextPath;
   const legacyPath = path.join(dataDir, LEGACY_DB_FILE_NAME);
-  return existsSync(legacyPath) ? legacyPath : nextPath;
+  const hasNext = existsSync(nextPath);
+  const hasLegacy = existsSync(legacyPath);
+  if (hasNext && hasLegacy) {
+    throw new Error(
+      `Both ${nextPath} and ${legacyPath} exist. Stop the server, back up the data directory, ` +
+        `keep the one database you want, and remove or rename the other one (or point ` +
+        `OFFCLOCK_DATA_DIR at a single database directory) before starting again.`,
+    );
+  }
+  return hasLegacy ? legacyPath : nextPath;
 }
 
 export class BoardStore {
@@ -367,7 +359,6 @@ export class BoardStore {
     this.dataDir = dataDir;
     if (dataDir !== ':memory:') {
       mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-      migrateLegacyDbFile(dataDir, dbFileName);
     }
     this.dbPath = resolveDbPath(dataDir, dbFileName);
     if (dataDir !== ':memory:') {

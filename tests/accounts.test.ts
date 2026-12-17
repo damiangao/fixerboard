@@ -184,8 +184,11 @@ test('human admin login uses hashed scrypt passwords, hashed opaque sessions, re
   assert.equal(short.status, 200);
   assert.equal(short.data.session.rememberMe, false);
   const shortSetCookie = cookieHeaderFrom(short);
-  assert.doesNotMatch(shortSetCookie, /Max-Age/);
-  assert.doesNotMatch(shortSetCookie, /Expires/);
+  // Scope to the new session cookie: the legacy clearing cookie sent
+  // alongside legitimately carries Max-Age=0/Expires.
+  const shortSessionCookie = shortSetCookie.split(', ').find((c) => c.startsWith('offclock_session=')) ?? '';
+  assert.doesNotMatch(shortSessionCookie, /Max-Age/);
+  assert.doesNotMatch(shortSessionCookie, /Expires/);
   const shortRemaining = Date.parse(short.data.session.expiresAt) - Date.now();
   assert.ok(shortRemaining > 11 * 60 * 60 * 1000 && shortRemaining <= 12 * 60 * 60 * 1000);
 

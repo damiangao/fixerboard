@@ -25,11 +25,31 @@ export function envValue(
   newName: 'OFFCLOCK_HOST' | 'OFFCLOCK_PORT' | 'OFFCLOCK_DATA_DIR' | 'OFFCLOCK_ADMIN_TOKEN' | 'OFFCLOCK_WORKSPACE_ROOT' | 'OFFCLOCK_CONTEXT_MAX_BYTES' | 'OFFCLOCK_LEASE_SECONDS_DEFAULT' | 'OFFCLOCK_ALLOW_REMOTE',
   legacyName: 'FIXERBOARD_HOST' | 'FIXERBOARD_PORT' | 'FIXERBOARD_DATA_DIR' | 'FIXERBOARD_ADMIN_TOKEN' | 'FIXERBOARD_WORKSPACE_ROOT' | 'FIXERBOARD_CONTEXT_MAX_BYTES' | 'FIXERBOARD_LEASE_SECONDS_DEFAULT' | 'FIXERBOARD_ALLOW_REMOTE',
 ): string | undefined {
+  // Whitespace-only values count as unset so every consumer shares the
+  // same fallback behaviour for path-style settings.
   const next = env[newName];
-  if (next !== undefined && next !== '') return next;
+  if (next !== undefined && next.trim() !== '') return next;
   const legacy = env[legacyName];
-  if (legacy !== undefined && legacy !== '') return legacy;
+  if (legacy !== undefined && legacy.trim() !== '') return legacy;
   return next;
+}
+
+function dirHasDatabase(dir: string): boolean {
+  return existsSync(path.join(dir, 'offclock.sqlite')) || existsSync(path.join(dir, 'fixerboard.sqlite'));
+}
+
+/**
+ * Resolve the data directory from the environment. An explicit
+ * OFFCLOCK_DATA_DIR (or legacy FIXERBOARD_DATA_DIR) always wins. With
+ * no explicit directory, whichever of ./.offclock and ./.fixerboard
+ * actually holds a database is used, so an empty new directory never
+ * masks an existing board. Two directories each holding a database
+ * are ambiguous and are refused with guidance.
+ */
+export function resolveDataDir(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
+  const explicit = envValue(env, 'OFFCLOCK_DATA_DIR', 'FIXERBOARD_DATA_DIR')?.trim();
+  if (explicit) return path.resolve(explicit);
+  return defaultDataDir(cwd);
 }
 
 /**
@@ -39,8 +59,19 @@ export function envValue(
  */
 export function defaultDataDir(cwd: string = process.cwd()): string {
   const nextDir = path.join(cwd, DEFAULT_DATA_DIR_NAME);
-  if (existsSync(nextDir)) return nextDir;
   const legacyDir = path.join(cwd, LEGACY_DATA_DIR_NAME);
+  const nextHasDb = dirHasDatabase(nextDir);
+  const legacyHasDb = dirHasDatabase(legacyDir);
+  if (nextHasDb && legacyHasDb) {
+    throw new Error(
+      `Both ${nextDir} and ${legacyDir} contain a database. Stop the server, back up both directories, ` +
+        `keep the one you want, and remove or rename the other one (or set OFFCLOCK_DATA_DIR explicitly) ` +
+        `before starting again.`,
+    );
+  }
+  if (legacyHasDb) return legacyDir;
+  if (nextHasDb) return nextDir;
+  if (existsSync(nextDir)) return nextDir;
   if (existsSync(legacyDir)) return legacyDir;
   return nextDir;
 }
@@ -152,7 +183,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BoardConfig {
   }
 
   const port = parseBoundedInt(envValue(env, 'OFFCLOCK_PORT', 'FIXERBOARD_PORT'), DEFAULT_PORT, 0, 65535, 'OFFCLOCK_PORT');
-  const dataDir = path.resolve(envValue(env, 'OFFCLOCK_DATA_DIR', 'FIXERBOARD_DATA_DIR')?.trim() || defaultDataDir());
+  const dataDir = resolveDataDir(env);
   const contextMaxBytes = parseBoundedInt(
     envValue(env, 'OFFCLOCK_CONTEXT_MAX_BYTES', 'FIXERBOARD_CONTEXT_MAX_BYTES'),
     DEFAULT_CONTEXT_MAX_BYTES,

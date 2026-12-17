@@ -602,6 +602,9 @@ function switchWorkspace(workspaceId) {
   if (!workspaceId || !WORKSPACE_ID_PATTERN.test(workspaceId) || workspaceId === state.workspaceId) return;
   state.workspaceId = workspaceId;
   try {
+    // Always drop the legacy key too, otherwise a stored legacy
+    // selection would resurface as the active space after refresh.
+    localStorage.removeItem(LEGACY_WORKSPACE_STORAGE_KEY);
     if (workspaceId === DEFAULT_WORKSPACE_ID) localStorage.removeItem(WORKSPACE_STORAGE_KEY);
     else localStorage.setItem(WORKSPACE_STORAGE_KEY, workspaceId);
   } catch {
