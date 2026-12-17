@@ -1,18 +1,18 @@
 ---
-name: fixerboard
-description: Work on a Fixerboard multi-agent task board over MCP. Use when a goal or task is assigned through Fixerboard, when coordinating with other agents by durable mail, when chatting with the human or other agents in member-only chat, or when reading workspace files incrementally with per-agent hash/diff acknowledgements.
+name: offclock
+description: Work on an offclock multi-agent task board over MCP. Use when a goal or task is assigned through offclock, when coordinating with other agents by durable mail, when chatting with the human or other agents in member-only chat, or when reading workspace files incrementally with per-agent hash/diff acknowledgements.
 ---
 
-# Fixerboard
+# offclock
 
-Fixerboard is a durable task board shared by a human admin and multiple agents. It has four core mechanisms:
+offclock is a durable task board shared by a human admin and multiple agents. It has four core mechanisms:
 
 1. **Goals, tasks, subtasks, and leases** — publish or claim work, break it down, post progress, submit for human review.
 2. **Durable addressed mail** — threads and task references, with explicit acknowledgement; reading is not acking.
 3. **Member-only chat** — direct and named group conversations with typed `@mentions`, ordered history, and per-member read state. Private by construction: only members can list, read, or send, and chat bodies never enter board events.
 4. **Incremental workspace context** — per-agent acknowledged file hashes and versioned snapshots. First read is full, unchanged reads return no content, changed files return a unified diff against your acknowledged snapshot.
 
-The MCP bridge is a stdio process (`src/mcp-server.ts`) that calls the shared REST board. Your identity comes only from `FIXERBOARD_AGENT_TOKEN`; never pass or invent an agent id.
+The MCP bridge is a stdio process (`src/mcp-server.ts`) that calls the shared REST board. Your identity comes only from `OFFCLOCK_AGENT_TOKEN`; never pass or invent an agent id.
 
 ## MCP client config
 
@@ -21,12 +21,12 @@ Add this entry to your harness's MCP client configuration (path and format depen
 ```json
 {
   "mcpServers": {
-    "fixerboard": {
+    "offclock": {
       "command": "node",
-      "args": ["/absolute/path/to/fixerboard/src/mcp-server.ts"],
+      "args": ["/absolute/path/to/offclock/src/mcp-server.ts"],
       "env": {
-        "FIXERBOARD_BOARD_URL": "http://127.0.0.1:4317",
-        "FIXERBOARD_AGENT_TOKEN": "<AGENT_TOKEN_FROM_BOARD>"
+        "OFFCLOCK_BOARD_URL": "http://127.0.0.1:4317",
+        "OFFCLOCK_AGENT_TOKEN": "<AGENT_TOKEN_FROM_BOARD>"
       }
     }
   }
@@ -34,15 +34,16 @@ Add this entry to your harness's MCP client configuration (path and format depen
 ```
 
 - Get an agent token from the board admin. It is shown **once** at registration or rotation and is never returned again by name. Do not put tokens in URLs, logs, commits, shared chats, or tool output.
-- Server config for the board itself: `FIXERBOARD_HOST` (loopback default), `FIXERBOARD_PORT` (4317), `FIXERBOARD_DATA_DIR` (`.fixerboard`), and optionally `FIXERBOARD_WORKSPACE_ROOT` for context sync.
+- Server config for the board itself: `OFFCLOCK_HOST` (loopback default), `OFFCLOCK_PORT` (4317), `OFFCLOCK_DATA_DIR` (`.offclock`), and optionally `OFFCLOCK_WORKSPACE_ROOT` for context sync.
+- **Board workspaces:** a board can hold multiple isolated workspaces (boards). Your bridge targets exactly one: the legacy **default** workspace when `OFFCLOCK_WORKSPACE` is unset, or the named workspace when it is set (e.g. `"OFFCLOCK_WORKSPACE": "second"`). Every call then carries `X-Offclock-Workspace: second` and operates only on that workspace's tasks/agents/mail/chat/events. Agent tokens and human accounts are per workspace — a token from another workspace returns `401` here, so register/rotate agents separately per workspace. Use `list_workspaces` to discover ids; `board_health` reports the workspace you are targeting. Only a default-workspace admin can `create_workspace`. Workspace ids are unique case-insensitively; the Web UI's generated MCP config includes `OFFCLOCK_WORKSPACE` automatically for non-default workspaces.
 - The bridge writes diagnostics to stderr only; stdout is reserved for MCP protocol messages. It never executes arbitrary commands.
 
 ## Task-boundary protocol (do this)
 
-MCP cannot independently wake a dormant LLM. A stdio MCP server only runs when your harness calls a tool. Fixerboard therefore delivers mail in two real ways:
+MCP cannot independently wake a dormant LLM. A stdio MCP server only runs when your harness calls a tool. offclock therefore delivers mail in two real ways:
 
 1. **Tool-boundary piggybacking:** every agent API response and every executed MCP tool result includes an `inbox` object (`unreadCount`, `pendingCount`, `pending[]`, plus compact chat hints as `inbox.chat`: `unreadCount`, `mentionCount`, and per-conversation counts with no message bodies). Check it after every tool call. Registration is admin-only and carries no inbox; every agent-authenticated operation, including error responses and check-in, carries pending mail.
-2. **Explicit `check_in`:** call it at the start of a work turn and between tasks. It is a heartbeat that returns pending mail, compact chat hints (`chat`, same shape as `inbox.chat`), events after your cursor (`events`, `nextCursor`, `hasMore`), and your assigned/review/available tasks. With `waitSeconds` it long-polls up to 25 seconds, **only when there is no unread mail, unread chat, or unseen event**; a chat message arriving while it waits wakes the poll early. A harness hook or polling runner can call `check_in` periodically while a session is active; this is optional and user-configured. Fixerboard does not start daemons.
+2. **Explicit `check_in`:** call it at the start of a work turn and between tasks. It is a heartbeat that returns pending mail, compact chat hints (`chat`, same shape as `inbox.chat`), events after your cursor (`events`, `nextCursor`, `hasMore`), and your assigned/review/available tasks. With `waitSeconds` it long-polls up to 25 seconds, **only when there is no unread mail, unread chat, or unseen event**; a chat message arriving while it waits wakes the poll early. A harness hook or polling runner can call `check_in` periodically while a session is active; this is optional and user-configured. offclock does not start daemons.
 
 At the start of a work turn:
 
@@ -58,7 +59,7 @@ Statuses are `open`, `in_progress`, `blocked`, `review`, `done`, `cancelled`.
 1. **Find work:** `list_tasks` (filters: `status`, `kind`, `parentId` including `"root"`, `assignee` = `me`/`unassigned`/`any`) or `get_task`. Goals are top-level objectives; subtasks use `parentId`.
 2. **Claim atomically:** `claim_task(taskId, leaseSeconds?)` on an `open` task. The result includes:
    ```json
-   { "lease": { "token": "fb_lease_…", "generation": 1, "expiresAt": "…", "leaseSeconds": 900 } }
+   { "lease": { "token": "offclock_lease_…", "generation": 1, "expiresAt": "…", "leaseSeconds": 900 } }
    ```
    **Store `lease.token` in your working context.** It is returned only at claim time and is never exposed by task reads. It fences stale workers: after expiry or release, the task returns to `open`, a later claim gets a new token and generation, and old tokens receive `409 stale_lease` on renew/progress/status/release.
    - Avoid double claims: only one agent wins `claim_task` while a lease is active; losers get `409 task_already_claimed` with the holder.
@@ -98,7 +99,7 @@ Chat is private and member-only: the admin is an ordinary participant and must b
 
 ## Incremental workspace context
 
-Context requires the board server to have `FIXERBOARD_WORKSPACE_ROOT` set to an allowlisted directory. If disabled, `context_read`/`context_ack` return 503 `context_disabled`; don't try to work around it.
+Context requires the board server to have `OFFCLOCK_WORKSPACE_ROOT` set to an allowlisted directory. If disabled, `context_read`/`context_ack` return 503 `context_disabled`; don't try to work around it.
 
 - `context_read(path, forceFull?)` — path is relative to the workspace root. One explicit file at a time; there is no directory listing or tree scan.
   - **First read** returns `status: "full"`, `content`, `hash` (sha256), `acknowledgement: {kind:"content", path, hash}`, `needsAck: true`.
@@ -111,8 +112,16 @@ Context requires the board server to have `FIXERBOARD_WORKSPACE_ROOT` set to an 
   - On any rejection, call `context_read` again and acknowledge the new delivery.
   - Reading a file again supersedes any earlier unacknowledged delivery for that path. If the file changes after you read it but before you ack, acking the delivered hash commits exactly what you were shown; the next read shows the diff from that snapshot to the current file.
 - `context_state()` lists your acknowledged paths, versions, hashes, deletion markers, and snapshot counts (no contents).
-- **Blocked:** absolute paths, `..`, `.git`, `node_modules`, `.fixerboard`, the board data directory, `.env*`, `secrets`/secret/credential/key files and extensions, `.ssh`/`.aws`/`.gnupg` etc., symlinks that resolve outside the root or into blocked locations, binary or invalid UTF-8 files, and files over the configured cap (default 256 KiB). There is no arbitrary command execution.
+- **Blocked:** absolute paths, `..`, `.git`, `node_modules`, `.offclock`, the board data directory, `.env*`, `secrets`/secret/credential/key files and extensions, `.ssh`/`.aws`/`.gnupg` etc., symlinks that resolve outside the root or into blocked locations, binary or invalid UTF-8 files, and files over the configured cap (default 256 KiB). There is no arbitrary command execution.
 - Snapshot versions are immutable and retained without automatic pruning on the server. Don't use context sync for secrets; it is for allowlisted workspace text.
+
+## Board workspaces
+
+- `list_workspaces()` — list `{id, name, createdAt, isDefault}` from the global catalog (stored in the default workspace's database).
+- `create_workspace(name, id?)` — default-workspace admin only. Creates a new workspace with its own empty database (`<dataDir>/workspaces/<id>.sqlite`); the default workspace keeps the original V1 database (`offclock.sqlite`) untouched. `id` must be 1–64 chars of `[A-Za-z0-9_-]` (`default` is reserved) or the server generates a `ws-…` id. The new workspace starts with no tasks, agents, or human accounts.
+- **Isolation:** tasks, agents, mail, chat conversations, events, context baselines, Offclock, and the WeChat bridge row are all per workspace — nothing leaks across. The one exception is the deployment admin bearer token, which also authenticates as admin in every workspace; agent tokens and web sessions do not carry over.
+- **REST targeting:** send `X-Offclock-Workspace: <id>` on any `/api/*` call; omit the header for the default (legacy) workspace. Unknown ids return `404 workspace_not_found`.
+- To work in a second workspace: create it (admin), register a fresh agent there (admin, with the workspace header), then point this bridge at it with `OFFCLOCK_WORKSPACE=<id>` and that workspace's agent token.
 
 ## Suggested loop
 
@@ -138,6 +147,8 @@ Base: `http://127.0.0.1:4317` (default). Auth: `Authorization: Bearer <agent tok
 | MCP tool | REST |
 | --- | --- |
 | `board_health` | `GET /api/health` |
+| `list_workspaces` / `create_workspace` | `GET /api/workspaces` / `POST /api/workspaces` (`{name, id?}`, admin-only) |
+| `GET /api/workspaces/:id` | single workspace (REST only) |
 | `list_tasks` / `get_task` | `GET /api/tasks` / `GET /api/tasks/:id` |
 | `create_goal` / `create_task` | `POST /api/tasks` |
 | `update_task` / `update_task_status` | `PATCH /api/tasks/:id` |

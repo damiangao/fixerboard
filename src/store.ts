@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
@@ -7,6 +7,18 @@ const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+-- V2 Step A board-workspace catalog. The default (V1) workspace row is
+-- inserted idempotently by BoardStore so an existing V1 database keeps
+-- working with no data move; each additional workspace also records its
+-- own row in its own database. OffclockApp reads the global catalog
+-- from the default workspace's database only.
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS agents (
@@ -286,6 +298,33 @@ export interface RunResult {
   lastInsertRowid: number;
 }
 
+export const DEFAULT_WORKSPACE_ID = 'default';
+export const DEFAULT_WORKSPACE_NAME = 'Default';
+/** Explicit REST/MCP targeting header. Absent = default (legacy) workspace. */
+export const WORKSPACE_HEADER_NAME = 'x-offclock-workspace';
+export const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+export interface WorkspaceMeta {
+  id: string;
+  name: string;
+  createdAt: string;
+  isDefault: boolean;
+}
+
+export interface WorkspaceInit {
+  id: string;
+  name: string;
+  createdAt?: string;
+  isDefault?: boolean;
+}
+
+export const DEFAULT_DB_FILE_NAME = 'offclock.sqlite';
+/** Resolve the database path on disk (fresh installs use the new name). */
+export function resolveDbPath(dataDir: string, dbFileName: string = DEFAULT_DB_FILE_NAME): string {
+  if (dataDir === ':memory:') return ':memory:';
+  return path.join(dataDir, dbFileName);
+}
+
 export class BoardStore {
   readonly db: DatabaseSync;
   readonly dataDir: string;
@@ -293,17 +332,74 @@ export class BoardStore {
   private txDepth = 0;
   private closed = false;
 
-  constructor(dataDir: string, dbFileName = 'fixerboard.sqlite') {
+  constructor(dataDir: string, dbFileName: string = DEFAULT_DB_FILE_NAME, workspace?: WorkspaceInit) {
     this.dataDir = dataDir;
-    this.dbPath = dataDir === ':memory:' ? ':memory:' : path.join(dataDir, dbFileName);
     if (dataDir !== ':memory:') {
       mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     }
+    this.dbPath = resolveDbPath(dataDir, dbFileName);
+    if (dataDir !== ':memory:') {
+      // Non-default workspaces live in a workspaces/ subdirectory of the
+      // data directory; make sure its parent exists before opening SQLite.
+      mkdirSync(path.dirname(this.dbPath), { recursive: true, mode: 0o700 });
+    }
     this.db = new DatabaseSync(this.dbPath);
-    this.db.prepare('PRAGMA journal_mode = WAL').get();
-    this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
-    this.db.exec(SCHEMA_SQL);
-    this.migrateUsersPendingStatus();
+    try {
+      this.db.prepare('PRAGMA journal_mode = WAL').get();
+      this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
+      this.db.exec(SCHEMA_SQL);
+      this.migrateUsersPendingStatus();
+      this.ensureWorkspaceRow(workspace);
+    } catch (error) {
+      try {
+        this.db.close();
+      } catch {
+        // Preserve the initialization failure.
+      }
+      this.closed = true;
+      throw error;
+    }
+  }
+
+  /**
+   * Idempotent V2 catalog row for this database. Reopening a V1 database
+   * (or a V2 second-workspace database) never duplicates or rewrites it:
+   * INSERT OR IGNORE keeps the original name/created_at.
+   */
+  private ensureWorkspaceRow(workspace?: WorkspaceInit): void {
+    const id = workspace?.id ?? DEFAULT_WORKSPACE_ID;
+    const name = workspace?.name ?? DEFAULT_WORKSPACE_NAME;
+    const isDefault = workspace?.isDefault ?? (id === DEFAULT_WORKSPACE_ID);
+    const createdAt = workspace?.createdAt ?? new Date().toISOString();
+    this.run(
+      'INSERT OR IGNORE INTO workspaces (id, name, created_at, is_default) VALUES (?, ?, ?, ?)',
+      id,
+      name,
+      createdAt,
+      isDefault ? 1 : 0,
+    );
+  }
+
+  listWorkspaces(): WorkspaceMeta[] {
+    const rows = this.all<{ id: string; name: string; created_at: string; is_default: number }>(
+      'SELECT id, name, created_at, is_default FROM workspaces ORDER BY is_default DESC, created_at ASC, id ASC',
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      createdAt: row.created_at,
+      isDefault: row.is_default === 1,
+    }));
+  }
+
+  addWorkspace(meta: WorkspaceMeta): void {
+    this.run(
+      'INSERT INTO workspaces (id, name, created_at, is_default) VALUES (?, ?, ?, ?)',
+      meta.id,
+      meta.name,
+      meta.createdAt,
+      meta.isDefault ? 1 : 0,
+    );
   }
 
   /**

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FixerboardApp } from '../src/app.ts';
+import { OffclockApp } from '../src/app.ts';
 import { BoardService, adminActor } from '../src/board.ts';
 import type { Actor } from '../src/board.ts';
 import { ensureAdminToken } from '../src/auth.ts';
@@ -13,7 +13,7 @@ import { BoardStore } from '../src/store.ts';
 export const TEST_ADMIN_TOKEN = 'test-admin-token-1234567890';
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-export function makeTempDir(prefix = 'fixerboard-test-'): string {
+export function makeTempDir(prefix = 'offclock-test-'): string {
   return mkdtempSync(path.join(tmpdir(), prefix));
 }
 
@@ -29,25 +29,25 @@ export function buildTestConfig(options: {
   defaultLeaseSeconds?: number;
 }): BoardConfig {
   const env: NodeJS.ProcessEnv = {
-    FIXERBOARD_DATA_DIR: options.dataDir,
-    FIXERBOARD_HOST: '127.0.0.1',
-    FIXERBOARD_PORT: '0',
+    OFFCLOCK_DATA_DIR: options.dataDir,
+    OFFCLOCK_HOST: '127.0.0.1',
+    OFFCLOCK_PORT: '0',
   };
-  if (options.adminToken !== null) env.FIXERBOARD_ADMIN_TOKEN = options.adminToken ?? TEST_ADMIN_TOKEN;
-  if (options.workspaceRoot) env.FIXERBOARD_WORKSPACE_ROOT = options.workspaceRoot;
-  if (options.contextMaxBytes !== undefined) env.FIXERBOARD_CONTEXT_MAX_BYTES = String(options.contextMaxBytes);
-  if (options.defaultLeaseSeconds !== undefined) env.FIXERBOARD_LEASE_SECONDS_DEFAULT = String(options.defaultLeaseSeconds);
+  if (options.adminToken !== null) env.OFFCLOCK_ADMIN_TOKEN = options.adminToken ?? TEST_ADMIN_TOKEN;
+  if (options.workspaceRoot) env.OFFCLOCK_WORKSPACE_ROOT = options.workspaceRoot;
+  if (options.contextMaxBytes !== undefined) env.OFFCLOCK_CONTEXT_MAX_BYTES = String(options.contextMaxBytes);
+  if (options.defaultLeaseSeconds !== undefined) env.OFFCLOCK_LEASE_SECONDS_DEFAULT = String(options.defaultLeaseSeconds);
   return loadConfig(env);
 }
 
 export interface RunningApp {
-  app: FixerboardApp;
+  app: OffclockApp;
   url: string;
   port: number;
 }
 
 export async function startTestApp(config: BoardConfig): Promise<RunningApp> {
-  const app = new FixerboardApp({ config, logError: () => undefined });
+  const app = new OffclockApp({ config, logError: () => undefined });
   const { url, port } = await app.listen();
   return { app, url, port };
 }
@@ -108,7 +108,7 @@ export interface DomainFixture {
 }
 
 export function makeDomain(options: { now?: number; defaultLeaseSeconds?: number } = {}): DomainFixture {
-  const dataDir = makeTempDir('fixerboard-domain-');
+  const dataDir = makeTempDir('offclock-domain-');
   const store = new BoardStore(dataDir);
   ensureAdminToken(store, dataDir, TEST_ADMIN_TOKEN);
   let clock = options.now ?? 1_700_000_000_000;

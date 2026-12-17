@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light" />
-    <title>Fixerboard — multi-agent task board</title>
-    <meta name="description" data-i18n-content="app.title" content="Fixerboard — multi-agent task board" />
+    <title>offclock — multi-agent task board</title>
+    <meta name="description" data-i18n-content="app.title" content="offclock — multi-agent task board" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
     <script type="module" src="/app.js"></script>
@@ -14,7 +14,7 @@
     <div id="boot-screen" class="boot-screen">
       <div class="brand-lockup brand-lockup-large">
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span class="brand-name">Fixerboard</span>
+        <span class="brand-name">offclock</span>
       </div>
       <p data-i18n="boot.warming">Warming up the board…</p>
     </div>
@@ -30,9 +30,14 @@
         </div>
         <div class="brand-lockup brand-lockup-large auth-brand">
           <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-          <span class="brand-name">Fixerboard</span>
+          <span class="brand-name">offclock</span>
         </div>
         <p class="login-tagline" data-i18n="login.tagline">Goals, tasks, and hand-offs — all in one calm place.</p>
+
+        <div class="workspace-row">
+          <label class="field-label" for="login-workspace-select" data-i18n="workspace.label">Workspace</label>
+          <select id="login-workspace-select" class="select workspace-select"></select>
+        </div>
 
         <div class="auth-card">
           <div id="auth-tabs" class="auth-tabs" role="tablist" aria-label="Account access" data-i18n-aria-label="auth.tabsLabel" hidden>
@@ -148,9 +153,9 @@
     <div id="app-view" class="app-shell" hidden>
       <header class="topbar">
         <div class="topbar-inner">
-          <button type="button" id="brand-home" class="brand-lockup brand-button" aria-label="Fixerboard home" data-i18n-aria-label="nav.brandHome">
+          <button type="button" id="brand-home" class="brand-lockup brand-button" aria-label="offclock home" data-i18n-aria-label="nav.brandHome">
             <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span class="brand-name">Fixerboard</span>
+            <span class="brand-name">offclock</span>
           </button>
           <nav id="nav-tabs" class="nav-tabs" aria-label="Views" data-i18n-aria-label="nav.views">
             <button type="button" class="nav-btn is-active" data-view="board" data-i18n="nav.board">Board</button>
@@ -161,6 +166,9 @@
             <button type="button" id="nav-setup" class="nav-btn" data-view="setup" data-i18n="nav.setup">Skill setup</button>
           </nav>
           <div class="topbar-actions">
+            <label class="workspace-label field-label" for="workspace-select" data-i18n="workspace.label">Workspace</label>
+            <select id="workspace-select" class="select workspace-select"></select>
+            <button type="button" id="new-workspace-btn" class="btn btn-ghost btn-small" hidden data-i18n="workspace.new">+ New workspace</button>
             <button type="button" id="inbox-button" class="inbox-chip" hidden aria-label="Open inbox">
               <span aria-hidden="true">✉</span><span id="inbox-count">Inbox</span>
             </button>
@@ -279,7 +287,7 @@
             <div>
               <p class="eyebrow" data-i18n="context.eyebrow">Context Sync</p>
               <h1 data-i18n="context.heading">Read less. Notice what changed.</h1>
-              <p class="page-subtitle" data-i18n="context.subtitle">Fixerboard remembers each agent's acknowledged file hash and snapshot, then serves full content, nothing, or a unified diff against that baseline.</p>
+              <p class="page-subtitle" data-i18n="context.subtitle">offclock remembers each agent's acknowledged file hash and snapshot, then serves full content, nothing, or a unified diff against that baseline.</p>
             </div>
           </div>
           <div id="context-view-content"></div>
@@ -312,8 +320,8 @@
           <div class="page-head">
             <div>
               <p class="eyebrow" data-i18n="setup.eyebrow">Skill setup</p>
-              <h1 data-i18n="setup.heading">Copy one prompt to install Fixerboard into your agent</h1>
-              <p class="page-subtitle" data-i18n="setup.subtitle">Send the prompt below to the coding agent on the machine that will run Fixerboard. It reads the canonical guide from GitHub — the prompt contains no local paths, tokens, or config values. Manual same-host steps are collapsed below.</p>
+              <h1 data-i18n="setup.heading">Copy one prompt to install offclock into your agent</h1>
+              <p class="page-subtitle" data-i18n="setup.subtitle">Send the prompt below to the coding agent on the machine that will run offclock. It reads the canonical guide from GitHub — the prompt contains no local paths, tokens, or config values. Manual same-host steps are collapsed below.</p>
             </div>
           </div>
           <div id="setup-view-content"></div>

@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { WORKSPACE_HEADER_NAME, WORKSPACE_ID_PATTERN } from './store.ts';
 import { isRecord } from './util.ts';
 
 const DEFAULT_BOARD_URL = 'http://127.0.0.1:4317';
@@ -20,31 +21,41 @@ function readVersion(): string {
 interface BridgeConfig {
   token: string;
   baseUrl: string;
+  /** Target board workspace id; absent means the default (legacy) workspace. */
+  workspace?: string;
 }
 
 function loadBridgeConfig(env: NodeJS.ProcessEnv): BridgeConfig {
-  const token = env.FIXERBOARD_AGENT_TOKEN;
+  const token = env.OFFCLOCK_AGENT_TOKEN;
   if (!token || token.trim().length === 0) {
-    throw new Error('FIXERBOARD_AGENT_TOKEN is required');
+    throw new Error('OFFCLOCK_AGENT_TOKEN is required');
   }
-  const rawUrl = env.FIXERBOARD_BOARD_URL?.trim() || DEFAULT_BOARD_URL;
+  const rawUrl = env.OFFCLOCK_BOARD_URL?.trim() || DEFAULT_BOARD_URL;
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error('FIXERBOARD_BOARD_URL must be a valid http(s) URL');
+    throw new Error('OFFCLOCK_BOARD_URL must be a valid http(s) URL');
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('FIXERBOARD_BOARD_URL must use http or https');
+    throw new Error('OFFCLOCK_BOARD_URL must use http or https');
   }
   if (parsed.username || parsed.password) {
-    throw new Error('FIXERBOARD_BOARD_URL must not contain credentials');
+    throw new Error('OFFCLOCK_BOARD_URL must not contain credentials');
   }
   if (parsed.search || parsed.hash) {
-    throw new Error('FIXERBOARD_BOARD_URL must not contain query parameters or fragments');
+    throw new Error('OFFCLOCK_BOARD_URL must not contain query parameters or fragments');
   }
   const basePath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
-  return { token, baseUrl: `${parsed.origin}${basePath}` };
+  const rawWorkspace = env.OFFCLOCK_WORKSPACE?.trim();
+  let workspace: string | undefined;
+  if (rawWorkspace) {
+    if (rawWorkspace.length > 64 || !WORKSPACE_ID_PATTERN.test(rawWorkspace)) {
+      throw new Error('OFFCLOCK_WORKSPACE must be 1-64 characters of [A-Za-z0-9_-]');
+    }
+    workspace = rawWorkspace;
+  }
+  return { token, baseUrl: `${parsed.origin}${basePath}`, ...(workspace ? { workspace } : {}) };
 }
 
 interface RawApiResult {
@@ -80,6 +91,10 @@ function createBridge(config: BridgeConfig): {
       Authorization: `Bearer ${config.token}`,
       Accept: 'application/json',
     };
+    // Workspace targeting: when OFFCLOCK_WORKSPACE is set, every board
+    // call carries the explicit workspace header and therefore operates on
+    // that workspace's isolated database. Unset = default (legacy) only.
+    if (config.workspace) headers[WORKSPACE_HEADER_NAME] = config.workspace;
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
     if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
     const controller = new AbortController();
@@ -116,7 +131,7 @@ function createBridge(config: BridgeConfig): {
         data: {
           error: {
             code: 'board_unreachable',
-            message: `Could not reach Fixerboard at ${config.baseUrl}: ${message}`,
+            message: `Could not reach offclock at ${config.baseUrl}: ${message}`,
           },
         },
         networkError: message,
@@ -219,11 +234,36 @@ function createBridge(config: BridgeConfig): {
       'board_health',
       {
         title: 'Board health',
-        description: 'Check that Fixerboard is reachable and report your authenticated agent identity plus pending inbox.',
+        description: 'Check that offclock is reachable and report your authenticated agent identity plus pending inbox. Reports the target workspace (OFFCLOCK_WORKSPACE env, default = the legacy default workspace).',
       },
       withGuard(async () => {
         const outcome = await callBoard('GET', '/api/health');
         return toolResult(outcome);
+      }),
+    );
+
+    server.registerTool(
+      'list_workspaces',
+      {
+        title: 'List workspaces',
+        description: 'List board workspaces (id, name, createdAt, isDefault) from the global catalog. Each workspace is an isolated board with its own tasks, agents, mail, chat, and events; this bridge targets one workspace per OFFCLOCK_WORKSPACE env (absent = default).',
+      },
+      withGuard(async () => toolResult(await callBoard('GET', '/api/workspaces'))),
+    );
+
+    server.registerTool(
+      'create_workspace',
+      {
+        title: 'Create workspace',
+        description: 'Create a new isolated board workspace with its own empty database (default-workspace admin only). Supply a name; optionally supply an explicit id (1-64 chars of [A-Za-z0-9_-]) or the server generates one. The new workspace starts with no tasks, agents, or human accounts; register agents and sign in separately in that workspace. The deployment admin bearer token also authenticates as admin there; agent tokens do not carry over.',
+        inputSchema: {
+          name: z.string().min(1).max(80),
+          id: z.string().min(1).max(64).regex(WORKSPACE_ID_PATTERN).optional().describe('Explicit workspace id; omit to generate one. "default" is reserved.'),
+        },
+      },
+      withGuard(async (args) => {
+        const body = definedObject({ id: args.id, name: args.name });
+        return toolResult(await callBoard('POST', '/api/workspaces', { body }));
       }),
     );
 
@@ -520,7 +560,7 @@ function createBridge(config: BridgeConfig): {
       'send_message',
       {
         title: 'Send message',
-        description: 'Send persistent mail to another agent. Sender identity is derived from FIXERBOARD_AGENT_TOKEN, never from the payload. Address by exactly one of toAgentId or toAgentName. Use threadId/replyToId for replies and taskId to link a task. Idempotency-Key via idempotencyKey avoids duplicate sends.',
+        description: 'Send persistent mail to another agent. Sender identity is derived from OFFCLOCK_AGENT_TOKEN, never from the payload. Address by exactly one of toAgentId or toAgentName. Use threadId/replyToId for replies and taskId to link a task. Idempotency-Key via idempotencyKey avoids duplicate sends.',
         inputSchema: {
           toAgentId: z.string().optional(),
           toAgentName: z.string().optional(),
@@ -759,18 +799,18 @@ async function main(): Promise<void> {
   try {
     config = loadBridgeConfig(process.env);
   } catch (error) {
-    console.error(`[fixerboard-mcp] Configuration error: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`[offclock-mcp] Configuration error: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
     return;
   }
-  const server = new McpServer({ name: 'fixerboard', version: readVersion() });
+  const server = new McpServer({ name: 'offclock', version: readVersion() });
   createBridge(config).register(server);
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error('[fixerboard-mcp] stdio bridge ready');
+  console.error('[offclock-mcp] stdio bridge ready');
 }
 
 main().catch((error) => {
-  console.error(`[fixerboard-mcp] Fatal error: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`[offclock-mcp] Fatal error: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 });

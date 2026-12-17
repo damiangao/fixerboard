@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import path from 'node:path';
 import { AccountService } from '../src/auth.ts';
+import { resolveDataDir } from '../src/config.ts';
 import { BoardStore } from '../src/store.ts';
 
 function parseArgs(argv) {
@@ -33,7 +33,7 @@ supported for local tests:
 
   printf 'admin\\n<password>\\n<password>\\n' | npm run --silent bootstrap-admin
 
-Respects FIXERBOARD_DATA_DIR (default: ./.fixerboard next to the current
+Respects OFFCLOCK_DATA_DIR (default: ./.offclock next to the current
 working directory). Refuses to overwrite an existing admin account.
 `;
 
@@ -159,9 +159,8 @@ async function main() {
     return;
   }
 
-  const dataDir = path.resolve(
-    process.env.FIXERBOARD_DATA_DIR?.trim() || path.join(process.cwd(), '.fixerboard'),
-  );
+  // Shared with the server: OFFCLOCK_DATA_DIR, else ./.offclock.
+  const dataDir = resolveDataDir(process.env);
   let store;
   try {
     store = new BoardStore(dataDir);

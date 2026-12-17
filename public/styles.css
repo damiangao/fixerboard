@@ -1029,6 +1029,29 @@ pre {
   flex-wrap: wrap;
 }
 
+/* Board workspace selector (login + authenticated header). */
+.workspace-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.workspace-row .field-label {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.workspace-select {
+  min-width: 140px;
+  max-width: 240px;
+}
+
+.topbar-actions .workspace-label {
+  margin: 0;
+  white-space: nowrap;
+}
+
 /* Language switcher (login + authenticated header). */
 .lang-switch {
   display: inline-flex;

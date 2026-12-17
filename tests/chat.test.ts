@@ -65,7 +65,7 @@ function spawnBoardServer(env: Record<string, string>): {
   }, 10_000);
   proc.stdout.on('data', (chunk: Buffer) => {
     stdout += chunk.toString('utf8');
-    const match = /Fixerboard listening on (http:\/\/\S+)/.exec(stdout);
+    const match = /offclock listening on (http:\/\/\S+)/.exec(stdout);
     if (match && !settled) {
       settled = true;
       clearTimeout(timer);
@@ -117,7 +117,7 @@ async function stopChild(proc: ChildProcess): Promise<void> {
 }
 
 test('chat HTTP: group+direct, mentions, unread/read, pagination, idempotency, task link, outsider isolation', async (t) => {
-  const dataDir = makeTempDir('fixerboard-chat-');
+  const dataDir = makeTempDir('offclock-chat-');
   const { app, url } = await startTestApp(buildTestConfig({ dataDir }));
   t.after(async () => {
     await app.close();
@@ -367,7 +367,7 @@ test('chat HTTP: group+direct, mentions, unread/read, pagination, idempotency, t
 });
 
 test('chat persists across app restart on the same data directory', async (t) => {
-  const dataDir = makeTempDir('fixerboard-chat-restart-');
+  const dataDir = makeTempDir('offclock-chat-restart-');
   t.after(() => cleanupDir(dataDir));
   const config = buildTestConfig({ dataDir });
 
@@ -421,13 +421,13 @@ test(
   'official MCP SDK: two independent clients drive group + direct chat, mentions, wake, and read',
   { timeout: 60_000 },
   async (t) => {
-    const baseDir = makeTempDir('fixerboard-chat-mcp-');
+    const baseDir = makeTempDir('offclock-chat-mcp-');
     const dataDir = path.join(baseDir, 'data');
     const server = spawnBoardServer({
-      FIXERBOARD_PORT: '0',
-      FIXERBOARD_HOST: '127.0.0.1',
-      FIXERBOARD_DATA_DIR: dataDir,
-      FIXERBOARD_ADMIN_TOKEN: TEST_ADMIN_TOKEN,
+      OFFCLOCK_PORT: '0',
+      OFFCLOCK_HOST: '127.0.0.1',
+      OFFCLOCK_DATA_DIR: dataDir,
+      OFFCLOCK_ADMIN_TOKEN: TEST_ADMIN_TOKEN,
     });
     const clients: Client[] = [];
     t.after(async () => {
@@ -453,12 +453,12 @@ test(
         cwd: REPO_ROOT,
         env: {
           ...getDefaultEnvironment(),
-          FIXERBOARD_BOARD_URL: boardUrl,
-          FIXERBOARD_AGENT_TOKEN: token,
+          OFFCLOCK_BOARD_URL: boardUrl,
+          OFFCLOCK_AGENT_TOKEN: token,
         },
         stderr: 'pipe',
       });
-      const client = new Client({ name: 'fixerboard-chat-mcp-test', version: '0.1.0' });
+      const client = new Client({ name: 'offclock-chat-mcp-test', version: '0.1.0' });
       await client.connect(transport);
       clients.push(client);
       return client;
@@ -563,7 +563,7 @@ test(
 );
 
 test('chat retry keys include destination; mentions strip trailing punctuation; admin name is reserved', async (t) => {
-  const dataDir = makeTempDir('fixerboard-chat-mentions-');
+  const dataDir = makeTempDir('offclock-chat-mentions-');
   const { app, url } = await startTestApp(buildTestConfig({ dataDir }));
   t.after(async () => {
     await app.close();
@@ -653,7 +653,7 @@ test('chat retry keys include destination; mentions strip trailing punctuation; 
 });
 
 test('chat mentions prefer an exact dotted member name and keep sentence-period fallback', async (t) => {
-  const dataDir = makeTempDir('fixerboard-chat-dotted-mentions-');
+  const dataDir = makeTempDir('offclock-chat-dotted-mentions-');
   const { app, url } = await startTestApp(buildTestConfig({ dataDir }));
   t.after(async () => {
     await app.close();
@@ -715,7 +715,7 @@ test('chat mentions prefer an exact dotted member name and keep sentence-period 
 });
 
 test('chat direct get-or-create lookup is inside the immediate transaction', async (t) => {
-  const dataDir = makeTempDir('fixerboard-chat-direct-race-');
+  const dataDir = makeTempDir('offclock-chat-direct-race-');
   const { app, url } = await startTestApp(buildTestConfig({ dataDir }));
   t.after(async () => {
     await app.close();
@@ -755,7 +755,7 @@ test('chat direct get-or-create lookup is inside the immediate transaction', asy
   const worker = new Worker(workerSource, {
     eval: true,
     workerData: {
-      dbPath: path.join(dataDir, 'fixerboard.sqlite'),
+      dbPath: path.join(dataDir, 'offclock.sqlite'),
       conversationId,
       aliceId: alice.id,
       aliceName: alice.name,

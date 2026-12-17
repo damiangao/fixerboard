@@ -15,13 +15,13 @@ export const MAX_ADMIN_TOKEN_LENGTH = 512;
 // Human accounts, password hashing, sessions, and invitations
 // ---------------------------------------------------------------------------
 
-export const SESSION_COOKIE_NAME = 'fixerboard_session';
-export const SESSION_HEADER_NAME = 'x-fixerboard-session';
-export const SESSION_TOKEN_PREFIX = 'fb_session_';
+export const SESSION_COOKIE_NAME = 'offclock_session';
+export const SESSION_HEADER_NAME = 'x-offclock-session';
+export const SESSION_TOKEN_PREFIX = 'offclock_session_';
 export const SESSION_REMEMBER_DAYS = 30;
 export const SESSION_REMEMBER_MS = SESSION_REMEMBER_DAYS * 24 * 60 * 60 * 1000;
 export const SESSION_SHORT_MS = 12 * 60 * 60 * 1000;
-export const INVITE_TOKEN_PREFIX = 'fb_invite_';
+export const INVITE_TOKEN_PREFIX = 'offclock_invite_';
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const PASSWORD_MIN_LENGTH = 8;
@@ -797,7 +797,7 @@ export function ensureAdminToken(store: BoardStore, dataDir: string, envToken?: 
   if (envToken !== undefined && envToken !== '') {
     if (envToken.length < MIN_ADMIN_TOKEN_LENGTH || envToken.length > MAX_ADMIN_TOKEN_LENGTH) {
       throw new Error(
-        `FIXERBOARD_ADMIN_TOKEN must be between ${MIN_ADMIN_TOKEN_LENGTH} and ${MAX_ADMIN_TOKEN_LENGTH} characters`,
+        `OFFCLOCK_ADMIN_TOKEN must be between ${MIN_ADMIN_TOKEN_LENGTH} and ${MAX_ADMIN_TOKEN_LENGTH} characters`,
       );
     }
     store.setSetting(ADMIN_TOKEN_HASH_KEY, sha256Hex(envToken));
@@ -824,7 +824,7 @@ export function ensureAdminToken(store: BoardStore, dataDir: string, envToken?: 
     }
   }
 
-  const token = randomToken('fb_admin_');
+  const token = randomToken('offclock_admin_');
   store.setSetting(ADMIN_TOKEN_HASH_KEY, sha256Hex(token));
   if (dataDir !== ':memory:') {
     const tempFile = `${tokenFile}.${process.pid}.tmp`;

@@ -16,7 +16,7 @@ import {
 import type { RunningApp } from './helpers.ts';
 
 test('HTTP auth, registration, token handling, setup, static serving, and inbox injection on agent operations', async (t) => {
-  const baseDir = makeTempDir('fixerboard-api-auth-');
+  const baseDir = makeTempDir('offclock-api-auth-');
   const workspaceRoot = path.join(baseDir, 'workspace');
   const dataDir = path.join(baseDir, 'data');
   mkdirSync(workspaceRoot, { recursive: true });
@@ -72,7 +72,7 @@ test('HTTP auth, registration, token handling, setup, static serving, and inbox 
   assert.equal(registered.status, 201);
   const agent = registered.data.agent;
   const aliceToken = registered.data.token;
-  assert.ok(aliceToken.startsWith('fb_agent_'));
+  assert.ok(aliceToken.startsWith('offclock_agent_'));
   assert.equal('token' in agent, false);
   assert.equal('inbox' in registered.data, false, 'registration is admin-only and carries no inbox');
   assert.equal(registered.text.includes(TEST_ADMIN_TOKEN), false);
@@ -225,7 +225,7 @@ test('HTTP auth, registration, token handling, setup, static serving, and inbox 
   assert.equal(index.status, 200);
   assert.match(index.headers.get('content-type') ?? '', /text\/html/);
   const indexText = await index.text();
-  assert.match(indexText, /Fixerboard/);
+  assert.match(indexText, /offclock/);
   assert.equal(indexText.includes(TEST_ADMIN_TOKEN), false);
   assert.equal((await fetch(`${running.url}/app.js`)).status, 200);
   assert.equal((await fetch(`${running.url}/task-pagination.js`)).status, 200);
@@ -245,7 +245,7 @@ test('HTTP auth, registration, token handling, setup, static serving, and inbox 
 });
 
 test('HTTP task workflow: idempotent creates, atomic concurrent claims, strict review/done gates, and validation errors', async (t) => {
-  const baseDir = makeTempDir('fixerboard-api-tasks-');
+  const baseDir = makeTempDir('offclock-api-tasks-');
   const config = buildTestConfig({ dataDir: path.join(baseDir, 'data') });
   const running = await startTestApp(config);
   t.after(async () => {
@@ -308,7 +308,7 @@ test('HTTP task workflow: idempotent creates, atomic concurrent claims, strict r
   const winner = claimA.status === 200 ? { ...claimA, actor: alice } : { ...claimB, actor: bob };
   const loser = claimA.status === 409 ? claimA : claimB;
   assert.equal((loser.data as unknown as { error?: { code: string } }).error?.code, 'task_already_claimed');
-  assert.match(winner.data.lease.token, /^fb_lease_/);
+  assert.match(winner.data.lease.token, /^offclock_lease_/);
   assert.equal(winner.data.lease.generation, 1);
   assert.equal(winner.data.task.assignee.id, winner.actor.id);
   assert.equal(JSON.stringify(winner.data.task).includes(winner.data.lease.token), false, 'claim response task must not echo lease token outside lease');
@@ -470,7 +470,7 @@ test('HTTP task workflow: idempotent creates, atomic concurrent claims, strict r
 });
 
 test('HTTP check-in long-poll heartbeat, unread independence, and message idempotency', async (t) => {
-  const baseDir = makeTempDir('fixerboard-api-checkin-');
+  const baseDir = makeTempDir('offclock-api-checkin-');
   const config = buildTestConfig({ dataDir: path.join(baseDir, 'data') });
   const running = await startTestApp(config);
   t.after(async () => {
@@ -579,7 +579,7 @@ test('HTTP check-in long-poll heartbeat, unread independence, and message idempo
 });
 
 test('HTTP context sync, auth/error mapping, disabled mode, and persistence across restart', async (t) => {
-  const baseDir = makeTempDir('fixerboard-api-restart-');
+  const baseDir = makeTempDir('offclock-api-restart-');
   const workspaceRoot = path.join(baseDir, 'workspace');
   const dataDir = path.join(baseDir, 'data');
   mkdirSync(workspaceRoot, { recursive: true });
@@ -786,7 +786,7 @@ test('HTTP context sync, auth/error mapping, disabled mode, and persistence acro
 });
 
 test('generated admin token persists across restart without env; context-disabled mode and remote-host config guard', async (t) => {
-  const baseDir = makeTempDir('fixerboard-api-generated-');
+  const baseDir = makeTempDir('offclock-api-generated-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir, adminToken: null });
   const first = await startTestApp(config);
@@ -798,7 +798,7 @@ test('generated admin token persists across restart without env; context-disable
   assert.equal(first.app.adminTokenInfo.source, 'generated');
   const tokenPath = first.app.adminTokenInfo.tokenFile;
   const adminToken = readFileSync(tokenPath, 'utf8').trim();
-  assert.ok(adminToken.startsWith('fb_admin_'));
+  assert.ok(adminToken.startsWith('offclock_admin_'));
   const healthPublic = await requestJson<{ ok: boolean }>(first.url, 'GET', '/api/health');
   assert.equal(healthPublic.status, 200);
   const me = await requestJson<{ actor: { kind: string }; capabilities: { contextEnabled: boolean } }>(first.url, 'GET', '/api/me', {
@@ -848,13 +848,13 @@ test('generated admin token persists across restart without env; context-disable
   const defaults = loadConfig({});
   assert.equal(defaults.host, '127.0.0.1');
   assert.equal(defaults.port, 4317);
-  assert.throws(() => loadConfig({ FIXERBOARD_HOST: '0.0.0.0' }), /FIXERBOARD_ALLOW_REMOTE/);
-  assert.equal(loadConfig({ FIXERBOARD_HOST: '0.0.0.0', FIXERBOARD_ALLOW_REMOTE: '1' }).host, '0.0.0.0');
-  assert.throws(() => loadConfig({ FIXERBOARD_ADMIN_TOKEN: 'short' }), /FIXERBOARD_ADMIN_TOKEN/);
+  assert.throws(() => loadConfig({ OFFCLOCK_HOST: '0.0.0.0' }), /OFFCLOCK_ALLOW_REMOTE/);
+  assert.equal(loadConfig({ OFFCLOCK_HOST: '0.0.0.0', OFFCLOCK_ALLOW_REMOTE: '1' }).host, '0.0.0.0');
+  assert.throws(() => loadConfig({ OFFCLOCK_ADMIN_TOKEN: 'short' }), /OFFCLOCK_ADMIN_TOKEN/);
 });
 
 test('HTTP concurrent writes stay consistent across two app instances on one data dir', async (t) => {
-  const baseDir = makeTempDir('fixerboard-api-multi-');
+  const baseDir = makeTempDir('offclock-api-multi-');
   const dataDir = path.join(baseDir, 'data');
   const config = buildTestConfig({ dataDir });
   const app1 = await startTestApp(config);
