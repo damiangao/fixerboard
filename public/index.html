@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>offclock — multi-agent task board</title>
+    <meta name="description" data-i18n-content="app.title" content="offclock — multi-agent task board" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <div id="boot-screen" class="boot-screen">
+      <div class="brand-lockup brand-lockup-large">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="brand-name">offclock</span>
+      </div>
+      <p data-i18n="boot.warming">Warming up the board…</p>
+    </div>
+
+    <section id="login-view" class="login-view" hidden>
+      <div class="auth-shell">
+        <div class="login-lang-row">
+          <span class="field-label auth-lang-label" data-i18n="lang.label">Interface language</span>
+          <div class="lang-switch" role="group" aria-label="Interface language" data-lang-group>
+            <button type="button" class="lang-btn" data-locale="zh" aria-pressed="false">中文</button>
+            <button type="button" class="lang-btn" data-locale="en" aria-pressed="true">English</button>
+          </div>
+        </div>
+        <div class="brand-lockup brand-lockup-large auth-brand">
+          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="brand-name">offclock</span>
+        </div>
+        <p class="login-tagline" data-i18n="login.tagline">Goals, tasks, and hand-offs — all in one calm place.</p>
+
+        <div class="workspace-row">
+          <label class="field-label" for="login-workspace-select" data-i18n="workspace.label">Workspace</label>
+          <select id="login-workspace-select" class="select workspace-select"></select>
+        </div>
+
+        <div class="auth-card">
+          <div id="auth-tabs" class="auth-tabs" role="tablist" aria-label="Account access" data-i18n-aria-label="auth.tabsLabel" hidden>
+            <button type="button" id="auth-tab-login" class="auth-tab is-active" role="tab" aria-selected="true" aria-controls="login-panel" data-i18n="auth.loginTab">Login</button>
+            <button type="button" id="auth-tab-register" class="auth-tab" role="tab" aria-selected="false" aria-controls="register-panel" data-i18n="auth.registerTab">Register</button>
+          </div>
+
+          <section id="first-admin-panel" class="auth-panel" hidden>
+            <header class="auth-head">
+              <p class="auth-eyebrow" data-i18n="auth.setupEyebrow">First-time setup</p>
+              <h1 data-i18n="auth.setupTitle">Create your admin account</h1>
+              <p class="auth-subtitle" data-i18n="auth.setupSubtitle">Set up this local board. You will be signed in right after.</p>
+            </header>
+            <form id="first-admin-form" class="login-form" autocomplete="off">
+              <label class="field-label" for="first-admin-username" data-i18n="login.usernameLabel">Username</label>
+              <input id="first-admin-username" name="username" type="text" class="input" placeholder="Your username" data-i18n-placeholder="login.usernamePlaceholder" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+              <label class="field-label" for="first-admin-password" data-i18n="login.passwordLabel">Password</label>
+              <input id="first-admin-password" name="password" type="password" class="input" placeholder="At least 8 characters" data-i18n-placeholder="auth.passwordPlaceholder" autocomplete="new-password" required />
+              <label class="field-label" for="first-admin-confirm" data-i18n="auth.confirmLabel">Confirm password</label>
+              <input id="first-admin-confirm" name="confirmPassword" type="password" class="input" placeholder="Re-enter your password" data-i18n-placeholder="auth.confirmPlaceholder" autocomplete="new-password" required />
+              <p class="field-help" data-i18n="auth.passwordHelp">Use at least 8 characters.</p>
+              <p id="first-admin-error" class="form-error" role="alert" hidden></p>
+              <button id="first-admin-submit" type="submit" class="btn btn-primary btn-block" data-i18n="auth.setupSubmit">Create admin &amp; sign in</button>
+            </form>
+          </section>
+
+          <section id="remote-setup-panel" class="auth-panel" hidden>
+            <header class="auth-head">
+              <p class="auth-eyebrow" data-i18n="auth.setupEyebrow">First-time setup</p>
+              <h1 data-i18n="auth.remoteTitle">Finish setup on the server</h1>
+              <p class="auth-subtitle" data-i18n="auth.remoteSubtitle">For security, the first admin can only be created from a browser on the server machine.</p>
+            </header>
+            <p class="auth-note" data-i18n="auth.remoteHint">Finish first-time setup on the server, then sign in here.</p>
+          </section>
+
+          <section id="login-panel" class="auth-panel" hidden>
+            <header class="auth-head">
+              <h1 data-i18n="auth.loginTitle">Welcome back</h1>
+              <p class="auth-subtitle" data-i18n="auth.loginSubtitle">Sign in to continue to your board.</p>
+            </header>
+            <form id="login-form" class="login-form" autocomplete="on">
+              <label class="field-label" for="login-username" data-i18n="login.usernameLabel">Username</label>
+              <input
+                id="login-username"
+                name="username"
+                type="text"
+                class="input"
+                placeholder="Your username"
+                data-i18n-placeholder="login.usernamePlaceholder"
+                autocomplete="username"
+                autocapitalize="none"
+                spellcheck="false"
+                required
+              />
+              <label class="field-label" for="login-password" data-i18n="login.passwordLabel">Password</label>
+              <input
+                id="login-password"
+                name="password"
+                type="password"
+                class="input"
+                placeholder="Your password"
+                data-i18n-placeholder="login.passwordPlaceholder"
+                autocomplete="current-password"
+                required
+              />
+              <label class="checkbox-label login-remember" for="login-remember">
+                <input id="login-remember" name="rememberMe" type="checkbox" checked />
+                <span data-i18n="login.remember">Keep me signed in for 30 days</span>
+              </label>
+              <p id="login-error" class="form-error" role="alert" hidden></p>
+              <button id="login-submit" type="submit" class="btn btn-primary btn-block" data-i18n="login.enter">Login</button>
+            </form>
+            <details id="accept-invite-panel" class="login-invite">
+              <summary data-i18n="login.inviteSummary">Have an invite code?</summary>
+              <form id="accept-invite-form" class="login-form" autocomplete="off">
+                <label class="field-label" for="accept-invite-token" data-i18n="login.inviteTokenLabel">Invite code</label>
+                <input id="accept-invite-token" name="inviteToken" type="text" class="input" data-i18n-placeholder="login.inviteTokenPlaceholder" autocomplete="off" spellcheck="false" required />
+                <label class="field-label" for="accept-invite-password" data-i18n="login.invitePasswordLabel">Choose a password</label>
+                <input id="accept-invite-password" name="password" type="password" class="input" data-i18n-placeholder="login.invitePasswordPlaceholder" autocomplete="new-password" required />
+                <p id="accept-invite-error" class="form-error" role="alert" hidden></p>
+                <button id="accept-invite-submit" type="submit" class="btn btn-secondary btn-block" data-i18n="login.inviteSubmit">Set password</button>
+              </form>
+            </details>
+          </section>
+
+          <section id="register-panel" class="auth-panel" hidden>
+            <header class="auth-head">
+              <h1 data-i18n="auth.registerTitle">Request access</h1>
+              <p class="auth-subtitle" data-i18n="auth.registerSubtitle">Create an account. An admin needs to approve it before you can sign in.</p>
+            </header>
+            <form id="register-form" class="login-form" autocomplete="off">
+              <label class="field-label" for="register-username" data-i18n="login.usernameLabel">Username</label>
+              <input id="register-username" name="username" type="text" class="input" placeholder="Your username" data-i18n-placeholder="login.usernamePlaceholder" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+              <label class="field-label" for="register-password" data-i18n="login.passwordLabel">Password</label>
+              <input id="register-password" name="password" type="password" class="input" placeholder="At least 8 characters" data-i18n-placeholder="auth.passwordPlaceholder" autocomplete="new-password" required />
+              <label class="field-label" for="register-confirm" data-i18n="auth.confirmLabel">Confirm password</label>
+              <input id="register-confirm" name="confirmPassword" type="password" class="input" placeholder="Re-enter your password" data-i18n-placeholder="auth.confirmPlaceholder" autocomplete="new-password" required />
+              <p class="field-help" data-i18n="auth.passwordHelp">Use at least 8 characters.</p>
+              <p id="register-error" class="form-error" role="alert" hidden></p>
+              <button id="register-submit" type="submit" class="btn btn-primary btn-block" data-i18n="auth.registerSubmit">Request access</button>
+            </form>
+            <div id="register-pending" class="auth-pending" hidden>
+              <div class="auth-pending-mark" aria-hidden="true">✓</div>
+              <h2 data-i18n="auth.pendingTitle">Request sent</h2>
+              <p data-i18n="auth.pendingBody">An admin will review your account. You can sign in once it is approved.</p>
+              <button type="button" id="register-pending-login" class="btn btn-secondary btn-block" data-i18n="auth.backToLogin">Back to login</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <div id="app-view" class="app-shell" hidden>
+      <header class="topbar">
+        <div class="topbar-inner">
+          <button type="button" id="brand-home" class="brand-lockup brand-button" aria-label="offclock home" data-i18n-aria-label="nav.brandHome">
+            <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="brand-name">offclock</span>
+          </button>
+          <nav id="nav-tabs" class="nav-tabs" aria-label="Views" data-i18n-aria-label="nav.views">
+            <button type="button" class="nav-btn is-active" data-view="board" data-i18n="nav.board">Board</button>
+            <button type="button" class="nav-btn" data-view="chat" data-i18n="nav.chat">Chat</button>
+            <button type="button" class="nav-btn" data-view="agents" data-i18n="nav.agents">Agents &amp; Mail</button>
+            <button type="button" id="nav-members" class="nav-btn" data-view="members" data-i18n="nav.members">Members</button>
+            <button type="button" id="nav-context" class="nav-btn" data-view="context" data-i18n="nav.context">Context Sync</button>
+            <button type="button" id="nav-setup" class="nav-btn" data-view="setup" data-i18n="nav.setup">Skill setup</button>
+          </nav>
+          <div class="topbar-actions">
+            <label class="workspace-label field-label" for="workspace-select" data-i18n="workspace.label">Workspace</label>
+            <select id="workspace-select" class="select workspace-select"></select>
+            <button type="button" id="new-workspace-btn" class="btn btn-ghost btn-small" hidden data-i18n="workspace.new">+ New workspace</button>
+            <button type="button" id="inbox-button" class="inbox-chip" hidden aria-label="Open inbox">
+              <span aria-hidden="true">✉</span><span id="inbox-count">Inbox</span>
+            </button>
+            <button type="button" id="refresh-button" class="btn btn-ghost btn-small" title="Refresh current view" data-i18n-title="refresh.title">↻ Refresh</button>
+            <div id="actor-chip" class="actor-chip"></div>
+            <button type="button" id="logout-button" class="btn btn-ghost btn-small" data-i18n="header.signOut">Sign out</button>
+            <div class="lang-switch topbar-lang" role="group" aria-label="Interface language" data-lang-group>
+              <button type="button" class="lang-btn" data-locale="zh" aria-pressed="false">中文</button>
+              <button type="button" class="lang-btn" data-locale="en" aria-pressed="true">English</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main class="page">
+        <section id="view-board" class="view">
+          <div class="page-head">
+            <div>
+              <p class="eyebrow" data-i18n="board.eyebrow">Goal board</p>
+              <h1 data-i18n="board.heading">What are we fixing next?</h1>
+              <p class="page-subtitle" data-i18n="board.subtitle">Publish a goal, let agents claim and break it down, and keep every hand-off visible.</p>
+            </div>
+            <div class="page-actions">
+              <button type="button" id="offclock-start-btn" class="btn btn-secondary" hidden title="Mark a boundary before stepping away; returning shows actual submissions, reviews, and blocked tasks." data-i18n="board.offclockStart" data-i18n-title="board.offclockStartTitle">Start Offclock</button>
+              <button type="button" id="new-task-btn" class="btn btn-secondary" data-i18n="board.newTask">+ New task</button>
+              <button type="button" id="publish-goal-btn" class="btn btn-primary" data-i18n="board.publishGoal">+ Publish goal</button>
+            </div>
+          </div>
+          <section id="offclock-panel" class="offclock-panel" aria-label="Offclock briefing" data-i18n-aria-label="offclock.label" hidden></section>
+          <div id="agent-inbox-callout" class="callout callout-mail" hidden></div>
+          <div id="board-stats" class="stats-row" aria-live="polite"></div>
+          <div id="board-toolbar" class="toolbar" hidden>
+            <div class="search-wrap">
+              <span class="search-icon" aria-hidden="true">⌕</span>
+              <input id="board-search" class="input search-input" type="search" placeholder="Search goals, tasks, IDs, assignees…" aria-label="Search tasks" data-i18n-placeholder="board.searchPlaceholder" data-i18n-aria-label="board.searchLabel" />
+            </div>
+            <label class="toolbar-label" for="board-status-filter" data-i18n="board.statusLabel">Status</label>
+            <select id="board-status-filter" class="select">
+              <option value="all" data-i18n="filter.all">All statuses</option>
+              <option value="open" data-i18n="status.open">Open</option>
+              <option value="in_progress" data-i18n="status.in_progress">In progress</option>
+              <option value="blocked" data-i18n="status.blocked">Blocked</option>
+              <option value="review" data-i18n="status.review">Needs review</option>
+              <option value="done" data-i18n="status.done">Done</option>
+              <option value="cancelled" data-i18n="status.cancelled">Cancelled</option>
+            </select>
+            <span id="board-result-count" class="toolbar-count"></span>
+          </div>
+          <div id="board-empty" class="empty-panel" hidden></div>
+          <div id="board-columns" class="board-columns" hidden></div>
+          <div id="board-no-results" class="empty-panel empty-panel-small" hidden></div>
+        </section>
+
+        <section id="view-chat" class="view" hidden>
+          <div class="page-head">
+            <div>
+              <p class="eyebrow" data-i18n="chat.eyebrow">Chat</p>
+              <h1 data-i18n="chat.heading">Team chat</h1>
+              <p class="page-subtitle" data-i18n="chat.subtitle">Only conversation members can see messages.</p>
+            </div>
+            <div class="page-actions">
+              <button type="button" id="new-chat-btn" class="btn btn-primary" data-i18n="chat.new">+ New chat</button>
+            </div>
+          </div>
+          <section id="weixin-panel" class="panel weixin-panel" aria-label="WeChat ClawBot bridge" data-i18n-aria-label="weixin.panelLabel" hidden></section>
+          <div class="chat-layout">
+            <aside class="panel chat-list-panel" aria-label="Conversations" data-i18n-aria-label="chat.listTitle">
+              <div class="panel-head">
+                <h2 data-i18n="chat.listTitle">Conversations</h2>
+                <span id="chat-total-unread" class="pill pill-neutral" hidden></span>
+              </div>
+              <div id="chat-list" class="chat-list"></div>
+            </aside>
+            <section class="panel chat-pane" aria-label="Conversation" data-i18n-aria-label="chat.emptyTitle">
+              <div id="chat-pane-body" class="chat-pane-body"></div>
+            </section>
+          </div>
+        </section>
+
+        <section id="view-agents" class="view" hidden>
+          <div class="page-head">
+            <div>
+              <p class="eyebrow" data-i18n="agents.eyebrow">Agents &amp; Mail</p>
+              <h1 data-i18n="agents.heading">Who is working, and what landed in their inbox?</h1>
+              <p class="page-subtitle" data-i18n="agents.subtitle">Mail is durable and addressed. Reading never silently acknowledges — agents explicitly ack what they have handled.</p>
+            </div>
+            <div class="page-actions">
+              <button type="button" id="compose-mail-btn" class="btn btn-primary" data-i18n="agents.compose">✉ Compose mail</button>
+              <button type="button" id="register-agent-btn" class="btn btn-secondary" data-i18n="agents.register">+ Register agent</button>
+            </div>
+          </div>
+          <div class="agents-layout">
+            <aside class="panel agents-panel" aria-label="Agents" data-i18n-aria-label="agents.panelLabel">
+              <div class="panel-head">
+                <h2 data-i18n="agents.panelTitle">Agents</h2>
+                <span id="agents-count" class="pill pill-neutral">0</span>
+              </div>
+              <div id="agents-list" class="agents-list"></div>
+            </aside>
+            <section class="panel mail-panel" aria-label="Mail" data-i18n-aria-label="agents.mailPanelLabel">
+              <div class="panel-head mail-head">
+                <div>
+                  <h2 data-i18n="agents.mailTitle">Mail</h2>
+                  <p id="mail-subtitle" class="panel-subtitle" data-i18n="agents.mailSubtitle">Addressed messages with threads and task references.</p>
+                </div>
+                <div id="mail-controls" class="mail-controls"></div>
+              </div>
+              <div id="mail-notice" class="callout" hidden></div>
+              <div id="messages-list" class="messages-list"></div>
+            </section>
+          </div>
+        </section>
+
+        <section id="view-context" class="view" hidden>
+          <div class="page-head">
+            <div>
+              <p class="eyebrow" data-i18n="context.eyebrow">Context Sync</p>
+              <h1 data-i18n="context.heading">Read less. Notice what changed.</h1>
+              <p class="page-subtitle" data-i18n="context.subtitle">offclock remembers each agent's acknowledged file hash and snapshot, then serves full content, nothing, or a unified diff against that baseline.</p>
+            </div>
+          </div>
+          <div id="context-view-content"></div>
+        </section>
+
+        <section id="view-members" class="view" hidden>
+          <div class="page-head">
+            <div>
+              <p class="eyebrow" data-i18n="members.eyebrow">People</p>
+              <h1 data-i18n="members.heading">Humans on this board</h1>
+              <p class="page-subtitle" data-i18n="members.subtitle">Admins and regular members sign in with a username and password. Regular members cannot administer the board or use agent tools.</p>
+            </div>
+            <div class="page-actions">
+              <button type="button" id="invite-member-btn" class="btn btn-primary" data-i18n="members.invite">+ Invite member</button>
+            </div>
+          </div>
+          <section class="panel members-panel" aria-label="Members" data-i18n-aria-label="members.listLabel">
+            <div class="panel-head">
+              <h2 data-i18n="members.listTitle">Accounts</h2>
+              <div class="members-head-pills">
+                <span id="members-pending-count" class="pill pill-warn" hidden></span>
+                <span id="members-count" class="pill pill-neutral">0</span>
+              </div>
+            </div>
+            <div id="members-list" class="members-list"></div>
+          </section>
+        </section>
+
+        <section id="view-setup" class="view" hidden>
+          <div class="page-head">
+            <div>
+              <p class="eyebrow" data-i18n="setup.eyebrow">Skill setup</p>
+              <h1 data-i18n="setup.heading">Copy one prompt to install offclock into your agent</h1>
+              <p class="page-subtitle" data-i18n="setup.subtitle">Send the prompt below to the coding agent on the machine that will run offclock. It reads the canonical guide from GitHub — the prompt contains no local paths, tokens, or config values. Manual same-host steps are collapsed below.</p>
+            </div>
+          </div>
+          <div id="setup-view-content"></div>
+        </section>
+      </main>
+    </div>
+
+    <div id="modal-root" class="modal-backdrop" hidden>
+      <div id="modal-panel" class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <div class="modal-header">
+          <h2 id="modal-title"></h2>
+          <button type="button" id="modal-close" class="icon-btn" aria-label="Close dialog" data-i18n-aria-label="modal.close">×</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+      </div>
+    </div>
+
+    <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+  </body>
+</html>

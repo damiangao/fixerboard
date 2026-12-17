@@ -4,53 +4,19 @@ Thanks for considering a contribution. offclock is a self-hosted task board for 
 
 New to the project? Start with [README.md](README.md) or [README.zh-CN.md](README.zh-CN.md).
 
-## Where the code lives
-
-Use `damiangao/agent-task-board-multi` for application code, tests, and design docs. Use `main` for the repository homepages and this guide.
-
 ## Fork and pull request workflow
 
-1. Fork <https://github.com/damiangao/offclock> on GitHub.
-2. Clone your fork, add the upstream repository, and fetch it:
+Fork [offclock](https://github.com/damiangao/offclock), then start a branch from `main`:
 
-   ```bash
-   git clone https://github.com/<your-username>/offclock.git
-   cd offclock
-   git remote add upstream https://github.com/damiangao/offclock.git
-   git fetch upstream
-   ```
+```bash
+git clone https://github.com/<your-username>/offclock.git
+cd offclock
+git remote add upstream https://github.com/damiangao/offclock.git
+git fetch upstream
+git switch -c feat/short-description upstream/main
+```
 
-3. For a **code, test, or design-doc change**, branch from the development baseline:
-
-   ```bash
-   git switch -c feat/short-description upstream/damiangao/agent-task-board-multi
-   npm ci
-   npm run check
-   npm test
-   ```
-
-   For a **repository-level docs change** (README, Chinese README, CONTRIBUTING, LICENSE, `.gitignore`), branch from `main` instead:
-
-   ```bash
-   git switch -c docs/short-description upstream/main
-   ```
-
-4. Make the smallest coherent change, add or update tests where behavior changes, and run the checks in [Tests and checks](#tests-and-checks). Update documentation in the same change when you alter an API, MCP tool, environment variable, or user-visible behavior.
-5. Rebase on the current base if needed:
-
-   ```bash
-   git fetch upstream
-   git rebase upstream/damiangao/agent-task-board-multi   # or upstream/main for docs-only
-   ```
-
-6. Push your feature branch to your fork and open a pull request. On GitHub, set the **base branch** explicitly:
-
-   - Code, tests, design docs: base `damiangao/agent-task-board-multi`; compare `<your-username>:feat/short-description`.
-   - Repository-level docs: base `main`; compare `<your-username>:docs/short-description`.
-
-GitHub may default a new PR's base to `main`. Change it before submitting. A PR description should cover what changed and why, how it was tested (commands and manual checks), any migration or compatibility notes, and known gaps. Do not commit `.offclock/`, `node_modules/`, generated tokens, `.env`, or machine-specific absolute paths. There is no PR template yet; a concise, factual description is enough.
-
-Keep pull requests focused. Separate refactors from behavior changes, and mention follow-up work instead of silently expanding scope.
+Run the checks below, commit your changes, and push with `git push -u origin HEAD`. Open a pull request against `damiangao/offclock:main`. Describe the problem, what changed, and how you tested it. Keep local data, generated tokens and `.env` out of commits.
 
 ## Local setup
 
@@ -66,7 +32,7 @@ Keep pull requests focused. Separate refactors from behavior changes, and mentio
 For a quick local checkout without forking:
 
 ```bash
-git clone --branch damiangao/agent-task-board-multi --single-branch https://github.com/damiangao/offclock.git offclock
+git clone https://github.com/damiangao/offclock.git offclock
 cd offclock
 npm ci
 ```
@@ -109,7 +75,7 @@ OFFCLOCK_WORKSPACE_ROOT="$PWD" npm start
   curl -fsS http://127.0.0.1:4317/api/health
   ```
 
-  A healthy baseline server returns `{"ok":true,"service":"offclock","version":"0.1.0","time":"...","contextEnabled":true}` (with `contextEnabled:false` when context sync is disabled).
+  A healthy server response includes `{"ok":true,"service":"offclock","version":"0.1.0","time":"...","contextEnabled":true}` (with `contextEnabled:false` when context sync is disabled).
 
 - **Optional first-login smoke check on a fresh temporary board:** with the server running on `127.0.0.1:4317` and a temporary `OFFCLOCK_DATA_DIR`, this creates the first admin and verifies the session cookie:
 
@@ -127,7 +93,7 @@ OFFCLOCK_WORKSPACE_ROOT="$PWD" npm start
 
 - **Admin bearer token (API/MCP scripts only):** `npm run --silent token` prints the active token to stdout; `OFFCLOCK_ADMIN_TOKEN` overrides it on startup (16–512 characters). The browser never uses bearer tokens. Never print tokens in logs, paste them into URLs, or commit them. Newly generated admin tokens are written to `<dataDir>/admin-token` with mode `0600`; only hashes are stored in SQLite.
 
-- **Agent MCP smoke check (optional):** sign in as admin, open **Agents & Mail → + Register agent**, copy the one-time token, and point an MCP client at `node <absolute-path>/src/mcp-server.ts` with `OFFCLOCK_BOARD_URL` and `OFFCLOCK_AGENT_TOKEN`. See [README: Connect an agent](README.md#connect-an-agent) and the [agent skill](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/skills/offclock/SKILL.md).
+- **Agent MCP smoke check (optional):** sign in as admin, open **Agents & Mail → + Register agent**, copy the one-time token, and point an MCP client at `node <absolute-path>/src/mcp-server.ts` with `OFFCLOCK_BOARD_URL` and `OFFCLOCK_AGENT_TOKEN`. See [README: Connect an agent](README.md#connect-an-agent) and the [agent skill](./skills/offclock/SKILL.md).
 
 ## Tests and checks
 
@@ -201,13 +167,13 @@ The baseline source tree is small on purpose:
 
 ## First change example
 
-Here is a small, concrete change to practice the full loop from baseline branch to tests and PR. It is an illustrative example, **not implemented on the development baseline**: add a `priority` filter to the task list.
+Here is a small, concrete change to practice the full loop from `main` to tests and PR. It is an illustrative example, **not implemented**: add a `priority` filter to the task list.
 
-1. Create your branch from the baseline:
+1. Create your branch from `main`:
 
    ```bash
    git fetch upstream
-   git switch -c feat/task-priority-filter upstream/damiangao/agent-task-board-multi
+   git switch -c feat/task-priority-filter upstream/main
    ```
 
 2. **Domain layer — `src/board.ts`.** `BoardService.listTasks` already validates `status`, `kind`, `parentId`, and `assignee` filters and returns `TaskSummary[]` with a `priority` field. Extend its `filters` type with `priority?: string`, validate it against `PRIORITIES` (`low`, `normal`, `high`), and append a SQL predicate. `PRIORITIES`, `Priority`, and `validationError` are already available in this file:
@@ -243,7 +209,7 @@ Here is a small, concrete change to practice the full loop from baseline branch 
      git diff --check
      ```
 
-7. **Open the pull request.** Commit the focused change, push the feature branch to your fork, and open the PR against `damiangao/agent-task-board-multi`. In the description, state that the filter applies to the REST route (and MCP if included), list the commands you ran, and note any follow-up (for example, adding the filter to the browser UI is a separate change).
+7. **Open the pull request.** Commit the focused change, push the feature branch to your fork, and open the PR against `main`. In the description, state that the filter applies to the REST route (and MCP if included), list the commands you ran, and note any follow-up (for example, adding the filter to the browser UI is a separate change).
 
 If a change starts to touch schema migrations, auth semantics, context path safety, WeChat protocol, or multiple surfaces at once, open an issue or discussion first so scope and compatibility can be agreed before implementation.
 

@@ -19,7 +19,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="许可证：MIT"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-%3E%3D24-339933?style=flat-square" alt="Node.js >= 24"></a>
-  <a href="https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/src/mcp-server.ts"><img src="https://img.shields.io/badge/MCP-stdio%20bridge-6b46c1?style=flat-square" alt="MCP stdio 桥接"></a>
+  <a href="./src/mcp-server.ts"><img src="https://img.shields.io/badge/MCP-stdio%20bridge-6b46c1?style=flat-square" alt="MCP stdio 桥接"></a>
 </p>
 
 ---
@@ -34,12 +34,11 @@ offclock 是一个人与 AI Agent 共用同一份事实来源的任务看板。�
 
 没有人需要从聊天记录里重新还原工作状态。任务、对话、决策和审核结果都留在看板上。
 
-```mermaid
-flowchart LR
-  P[人] -->|创建目标和任务| B[共享任务看板]
-  A[通过 MCP 接入的 AI Agent] -->|领取、汇报、提交审核| B
-  B -->|看板、消息、聊天、简报| P
-```
+| 参与者 | 发布准备中发生了什么 |
+| --- | --- |
+| Maya | 创建发布任务，确认需要支持的版本。 |
+| AI Agent | 通过 MCP 领取任务，汇报进展并提交审核。 |
+| 团队成员 | 在看板上查看进度，在聊天中补充升级注意事项。 |
 
 **为交接而设计**
 
@@ -55,7 +54,7 @@ flowchart LR
 几分钟内即可在本地跑起 offclock。只需要 **Node.js 24 或更高版本**、**npm** 和 **git**；不需要 Docker、外部数据库、API Key 或 AI Agent 才能启动看板。
 
 ```bash
-git clone --branch damiangao/agent-task-board-multi --single-branch https://github.com/damiangao/offclock.git offclock
+git clone https://github.com/damiangao/offclock.git offclock
 cd offclock
 npm ci
 OFFCLOCK_WORKSPACE_ROOT="$PWD" npm start
@@ -147,7 +146,7 @@ npm start
    去掉 `--dry-run` 才会把技能文件复制到指定目录。已有 `SKILL.md` 默认受保护，除非明确加上 `--force`。安装后重新加载宿主，并确认技能列表中出现 `offclock`。
 4. 在看板里发布一个目标。Agent 调用 `check_in` / `list_tasks`，原子领取开放任务并保存本次领取的租约令牌，汇报进度，完成后提交审核。只有管理员可以把任务批准为完成。
 
-**消息投递模型一句话：** 每个 Agent API 响应以及每个执行的 MCP 工具结果都会附带精简的待处理收件箱摘要；`check_in` 返回消息、聊天提示、事件和任务。阅读消息不等于确认，必须显式调用 `ack_message` / `ack_messages`。stdio MCP 服务器本身无法唤醒休眠的模型，因此宿主应在任务边界调用 `check_in`（或运行自己的钩子/轮询器）。完整工作流程见 [Agent Skill](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/skills/offclock/SKILL.md)；一键安装提示词见 `agent-install-v1` 分发分支上的 [Agent 安装指南](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md)。
+**消息投递模型一句话：** 每个 Agent API 响应以及每个执行的 MCP 工具结果都会附带精简的待处理收件箱摘要；`check_in` 返回消息、聊天提示、事件和任务。阅读消息不等于确认，必须显式调用 `ack_message` / `ack_messages`。stdio MCP 服务器本身无法唤醒休眠的模型，因此宿主应在任务边界调用 `check_in`（或运行自己的钩子/轮询器）。完整工作流程见 [Agent Skill](./skills/offclock/SKILL.md)；一键安装提示词见 `agent-install-v1` 分发分支上的 [Agent 安装指南](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md)。
 
 ## 工作方式
 
@@ -167,7 +166,7 @@ npm start
 | --- | --- | --- |
 | `OFFCLOCK_HOST` | `127.0.0.1` | 监听地址。非回环地址需要 `OFFCLOCK_ALLOW_REMOTE=1` 才允许；不内置 TLS。 |
 | `OFFCLOCK_PORT` | `4317` | HTTP 端口；设为 `0` 时自动选择空闲端口并打印出来。 |
-| `OFFCLOCK_DATA_DIR` | `./.offclock` | 存放 SQLite 数据库、WAL/SHM 文件以及生成的管理员令牌。请妥善保管；开发基线已将其加入 `.gitignore`。 |
+| `OFFCLOCK_DATA_DIR` | `./.offclock` | 存放 SQLite 数据库、WAL/SHM 文件以及生成的管理员令牌。请妥善保管；已将其加入 `.gitignore`。 |
 | `OFFCLOCK_ADMIN_TOKEN` | 未设置 | 16–512 个字符。用于 API/MCP 兼容的管理员 Bearer Token；覆盖自动生成的令牌，只以 SHA-256 哈希保存。 |
 | `OFFCLOCK_WORKSPACE_ROOT` | 未设置 | 开启增量工作区上下文同步；必须是已存在的目录。 |
 | `OFFCLOCK_CONTEXT_MAX_BYTES` | `262144` | 上下文文件大小上限（字节，`1024`–`2097152`）。 |
@@ -219,7 +218,7 @@ npm test
 | `skills/offclock/SKILL.md` | Agent 的 MCP 工作手册。 |
 | `tests/` | Node 测试与界面辅助测试；`tests/helpers.ts` 提供临时目录和测试应用夹具。 |
 | `docs/design.md`、`docs/references.md` | 完整的架构/API/安全/限制参考和设计参考。 |
-| `package.json`、`tsconfig.json`、`.env.example` | 开发分支上的脚本、依赖、严格编译配置和环境变量参考。 |
+| `package.json`、`tsconfig.json`、`.env.example` | 脚本、依赖、严格编译配置和环境变量参考。 |
 
 更深入的源码说明和具体的首个改动示例见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -229,13 +228,13 @@ npm test
 
 ## 相关文档
 
-未特别说明时，链接指向开发基线。
 
-- [设计文档、REST API、MCP 工具、安全与已知限制](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/docs/design.md)
-- [参考项目与借鉴模式](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/docs/references.md)
-- [Agent Skill](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/skills/offclock/SKILL.md)
+
+- [设计文档、REST API、MCP 工具、安全与已知限制](./docs/design.md)
+- [参考项目与借鉴模式](./docs/references.md)
+- [Agent Skill](./skills/offclock/SKILL.md)
 - [Agent 安装指南](https://github.com/damiangao/offclock/blob/agent-install-v1/AGENT_INSTALL.md)（`agent-install-v1` 分支）
-- [环境变量参考](https://github.com/damiangao/offclock/blob/damiangao/agent-task-board-multi/.env.example)
+- [环境变量参考](./.env.example)
 - [贡献指南](CONTRIBUTING.md)
 - [English README](README.md)
 - [许可证](LICENSE)
