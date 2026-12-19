@@ -97,6 +97,10 @@ const state = {
   tasks: [],
   agents: [],
   members: [],
+  adminGroups: [],
+  adminGovernanceCandidates: [],
+  adminGovernanceErrors: { groups: false, candidates: false },
+  adminGroupMembership: { loaded: false, groupIds: [] },
   messages: [],
   inbox: null,
   view: 'board',
@@ -111,7 +115,6 @@ const state = {
     readError: null,
   },
   leaseTokens: new Map(),
-  offclock: { active: false, briefing: null, serverTime: null },
   chat: {
     conversations: [],
     activeId: null,
@@ -141,11 +144,20 @@ const state = {
     pinDraft: '',
   },
   weixinTimer: null,
-  offclockRequest: 0,
-  // Mutation sequence separate from GET polling: a late start/end response
-  // must not overwrite a newer briefing or state after logout.
-  offclockMutationRequest: 0,
   modal: null,
+  taskDetail: {
+    taskId: null,
+    requestSeq: 0,
+    refreshing: false,
+    pendingRefresh: false,
+    pendingForceGovernance: false,
+    taskSignature: null,
+    renderedSignature: null,
+    lastData: null,
+    leaseTimer: null,
+    drafts: {},
+    draftOwner: null,
+  },
   refreshing: false,
   refreshTimer: null,
 };
@@ -231,7 +243,6 @@ function setLocale(locale) {
   renderActorChip();
   renderInboxBadge();
   renderInboxCallout();
-  renderOffclock();
   if (state.view === 'board') renderBoard();
   else if (state.view === 'agents') {
     renderAgents();
@@ -438,6 +449,11 @@ async function copyText(text, successMessage) {
 let lastFocusedElement = null;
 
 function openModal({ title, body, className = '', kind = 'generic', entityId = null, onClose = null }) {
+  // Leaving an open task detail for another dialog ends that task-detail
+  // draft session cleanly.
+  if (state.modal?.kind === 'task' && kind !== 'task' && typeof stopTaskDetailWatch === 'function') {
+    stopTaskDetailWatch();
+  }
   lastFocusedElement = document.activeElement;
   state.modal = { kind, entityId, onClose };
   const root = document.getElementById('modal-root');
@@ -459,7 +475,10 @@ function openModal({ title, body, className = '', kind = 'generic', entityId = n
 function closeModal() {
   const root = document.getElementById('modal-root');
   if (!root || root.hidden) return;
+  const beforeClose = state.modal?.beforeClose;
+  if (typeof beforeClose === 'function' && beforeClose() === false) return;
   const callback = state.modal?.onClose;
+  if (state.modal?.kind === 'task') stopTaskDetailWatch();
   state.modal = null;
   root.hidden = true;
   document.getElementById('modal-panel').className = 'modal-panel';
@@ -665,6 +684,10 @@ function stopTimers() {
     clearInterval(state.refreshTimer);
     state.refreshTimer = null;
   }
+  if (state.taskDetail?.leaseTimer) {
+    clearTimeout(state.taskDetail.leaseTimer);
+    state.taskDetail.leaseTimer = null;
+  }
   if (state.chatTimer) {
     clearInterval(state.chatTimer);
     state.chatTimer = null;
@@ -687,10 +710,26 @@ function clearSession(message = '') {
   state.tasks = [];
   state.agents = [];
   state.members = [];
+  state.adminGroups = [];
+  state.adminGovernanceCandidates = [];
+  state.adminGovernanceErrors = { groups: false, candidates: false };
+  state.adminGroupMembership = { loaded: false, groupIds: [] };
+  state.taskDetail = {
+    taskId: null,
+    requestSeq: (Number(state.taskDetail?.requestSeq) || 0) + 1,
+    refreshing: false,
+    pendingRefresh: false,
+    pendingForceGovernance: false,
+    taskSignature: null,
+    renderedSignature: null,
+    lastData: null,
+    leaseTimer: null,
+    drafts: {},
+    draftOwner: null,
+  };
   state.messages = [];
   state.inbox = null;
   state.leaseTokens = new Map();
-  state.offclock = { active: false, briefing: null, serverTime: null };
   state.weixin = {
     data: null,
     selectedConversationId: '',
@@ -698,10 +737,9 @@ function clearSession(message = '') {
     polling: false,
     actionPending: false,
     pinDraft: '',
+    configOpen: false,
   };
   state.weixinTimer = null;
-  state.offclockRequest += 1;
-  state.offclockMutationRequest += 1;
   state.board = { search: '', status: 'all' };
   state.mail = { box: null, pendingOnly: false };
   state.context = {
@@ -771,7 +809,8 @@ function clearSession(message = '') {
     if (node) node.hidden = true;
   }
   for (const id of [
-    'board-stats',
+    'board-action-hint',
+    'board-formal-note',
     'board-empty',
     'board-columns',
     'board-no-results',
@@ -811,6 +850,8 @@ function clearSession(message = '') {
     weixinPanel.hidden = true;
     weixinPanel.dataset.weixinSignature = '';
   }
+  const formalNoteDetails = document.getElementById('board-formal-note-details');
+  if (formalNoteDetails) formalNoteDetails.hidden = true;
   // Select the board view (nav + sections) while the app shell is hidden,
   // so the next account is never revealed on the previous account's view.
   for (const button of document.querySelectorAll('.nav-btn')) {
@@ -821,10 +862,11 @@ function clearSession(message = '') {
       button.setAttribute('aria-label', tr('nav.chat'));
     }
   }
+  if (typeof syncMoreNavActive === 'function') syncMoreNavActive('board');
+  if (typeof closeNavMenus === 'function') closeNavMenus();
   for (const section of document.querySelectorAll('.view')) {
     section.hidden = section.id !== 'view-board';
   }
-  renderOffclock();
   if (typeof syncWorkspaceSelectors === 'function') syncWorkspaceSelectors();
   showLogin(message);
 }
@@ -1002,6 +1044,8 @@ async function enterApp() {
   for (const button of document.querySelectorAll('.nav-btn')) {
     button.classList.toggle('is-active', button.dataset.view === 'board');
   }
+  if (typeof syncMoreNavActive === 'function') syncMoreNavActive('board');
+  if (typeof closeNavMenus === 'function') closeNavMenus();
   for (const section of document.querySelectorAll('.view')) {
     section.hidden = section.id !== 'view-board';
   }
@@ -1013,7 +1057,6 @@ async function enterApp() {
   if (typeof syncWorkspaceSelectors === 'function') syncWorkspaceSelectors();
   if (typeof loadWorkspaces === 'function') void loadWorkspaces();
   updateNavForRole();
-  renderOffclock();
   renderInboxBadge();
   renderInboxCallout();
   if (state.actor.kind === 'admin') loadSetup({ silent: true });
@@ -1027,7 +1070,12 @@ function startTimers() {
   state.refreshTimer = setInterval(async () => {
     if (document.hidden || state.refreshing) return;
     const modalOpen = !document.getElementById('modal-root').hidden;
-    if (modalOpen) return;
+    if (modalOpen) {
+      // A task detail stays authoritative while open: poll it instead of
+      // skipping all refreshes whenever any dialog is visible.
+      if (state.modal?.kind === 'task') await refreshOpenTaskDetail();
+      return;
+    }
     state.refreshing = true;
     try {
       if (state.actor?.kind === 'agent') {
@@ -1035,7 +1083,6 @@ function startTimers() {
       }
       if (state.view === 'board') {
         await loadTasks({ silent: true });
-        if (state.actor?.kind === 'admin') await loadOffclock({ silent: true });
       } else if (state.view === 'agents') {
         await loadAgents({ silent: true });
         await loadMessages({ silent: true });
@@ -1075,15 +1122,17 @@ function renderActorChip() {
   if (!state.actor) return;
   const isAdmin = state.actor.kind === 'admin';
   const isMember = state.actor.kind === 'member';
+  const trustedName = (isAdmin || isMember) && typeof chatTrustedSelfName === 'function' ? chatTrustedSelfName() : null;
+  const displayName = trustedName || state.actor.name;
   const label = isAdmin ? tr('actor.boardOwner') : (isMember ? tr('actor.member') : (state.actor.role || tr('actor.agent')));
   chip.append(
-    avatar(state.actor.name),
-    el('span', { text: isAdmin ? tr('actor.admin') : state.actor.name }),
+    avatar(displayName),
+    el('span', { text: displayName }),
     el('small', { text: label }),
   );
   chip.title = isAdmin
     ? tr('actor.adminTitle')
-    : (isMember ? tr('actor.memberTitle', { name: state.actor.name }) : tr('actor.agentTitle', { name: state.actor.name }));
+    : (isMember ? tr('actor.memberTitle', { name: displayName }) : tr('actor.agentTitle', { name: state.actor.name }));
 }
 
 function updateNavForRole() {
@@ -1097,8 +1146,6 @@ function updateNavForRole() {
   if (inviteMemberBtn) inviteMemberBtn.hidden = !isAdmin;
   const contextBtn = document.getElementById('nav-context');
   if (contextBtn) contextBtn.hidden = isMember;
-  const offclockStart = document.getElementById('offclock-start-btn');
-  if (offclockStart && !isAdmin) offclockStart.hidden = true;
 }
 
 function renderInboxBadge() {
@@ -1146,22 +1193,54 @@ function renderInboxCallout() {
 // Navigation + refresh
 // ---------------------------------------------------------------------------
 
+const NAV_MENUS = [
+  { buttonId: 'nav-more-btn', panelId: 'nav-more-panel' },
+  { buttonId: 'nav-actions-btn', panelId: 'nav-actions-panel' },
+];
+
+function closeNavMenus({ returnFocus = false } = {}) {
+  let focusTarget = null;
+  for (const { buttonId, panelId } of NAV_MENUS) {
+    const button = document.getElementById(buttonId);
+    const panel = document.getElementById(panelId);
+    const wasOpen = Boolean(panel && !panel.hidden);
+    if (panel) panel.hidden = true;
+    if (button) button.setAttribute('aria-expanded', 'false');
+    if (returnFocus && wasOpen && button) focusTarget = button;
+  }
+  if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();
+}
+
+function syncMoreNavActive(view) {
+  const trigger = document.getElementById('nav-more-btn');
+  if (!trigger) return;
+  trigger.classList.toggle('is-active', ['agents', 'members', 'context', 'setup'].includes(view));
+}
+
+function toggleNavMenu(buttonId, panelId) {
+  const button = document.getElementById(buttonId);
+  const panel = document.getElementById(panelId);
+  if (!button || !panel) return;
+  const opening = panel.hidden;
+  closeNavMenus();
+  panel.hidden = !opening;
+  button.setAttribute('aria-expanded', opening ? 'true' : 'false');
+}
+
 async function switchView(view, { silent = false } = {}) {
   if (view === 'setup' && state.actor?.kind !== 'admin') view = 'board';
   if (view === 'context' && state.actor?.kind === 'member') view = 'board';
   state.view = view;
+  closeNavMenus();
   for (const button of document.querySelectorAll('.nav-btn')) {
     button.classList.toggle('is-active', button.dataset.view === view);
   }
+  syncMoreNavActive(view);
   for (const section of document.querySelectorAll('.view')) {
     section.hidden = section.id !== `view-${view}`;
   }
   if (view === 'board') {
-    if (state.actor?.kind === 'admin') {
-      await Promise.all([loadTasks({ silent }), loadOffclock({ silent })]);
-    } else {
-      await loadTasks({ silent });
-    }
+    await loadTasks({ silent });
   } else if (view === 'chat') {
     await loadChat({ silent });
     if (state.actor?.kind === 'admin') {
@@ -1215,12 +1294,29 @@ function chatMemberKey(member) {
 function chatSelfKey() {
   if (!state.actor) return '';
   if (state.actor.kind === 'admin') return 'admin';
-  if (state.actor.kind === 'member') return `member:${state.actor.userId ?? state.actor.name}`;
+  if (state.actor.kind === 'member') return `member:${state.session?.userId ?? state.actor.userId ?? state.actor.name}`;
   return state.actor.id ?? state.actor.name;
 }
 
 function chatIsSelf(member) {
   return chatMemberKey(member) === chatSelfKey();
+}
+
+function chatTrustedSelfName() {
+  const username = typeof state.session?.username === 'string' ? state.session.username.trim() : '';
+  return username.length > 0 ? username : null;
+}
+
+// The signed-in human sees their trusted registered name for their own member
+// row and messages; other members keep the stored chat identity (for example
+// the shared admin name). Underlying admin/member identities never change.
+function chatDisplayName(member) {
+  if (!member) return '';
+  if (chatIsSelf(member)) {
+    const trusted = chatTrustedSelfName();
+    if (trusted) return trusted;
+  }
+  return member.name || '';
 }
 
 function chatOtherMember(conversation) {
@@ -1482,6 +1578,21 @@ async function markActiveChatRead(conversationId) {
   await markChatRead(conversationId, seq, { chat, token, silent: false });
 }
 
+async function leaveChatGroup(conversation) {
+  if (!conversation || conversation.kind !== 'group') return;
+  const title = chatTitleFor(conversation);
+  if (!window.confirm(tr('chat.leaveConfirm', { name: title }))) return;
+  try {
+    await api('POST', `/api/groups/${encodeURIComponent(conversation.id)}/leave`, { body: {} });
+    toast(tr('chat.leftToast'), 'success');
+    if (state.chat.activeId === conversation.id) state.chat.activeId = null;
+    resetChatHistory(state.chat);
+    await loadChat({ silent: false });
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
 async function selectChatConversation(conversationId) {
   const chat = state.chat;
   const token = state.token;
@@ -1591,11 +1702,12 @@ function chatMessageBodyNode(message, conversation) {
 
 function renderChatMessage(message, conversation) {
   const isSelf = chatIsSelf(message.sender);
+  const senderName = chatDisplayName(message.sender);
   const node = el('article', { class: `chat-message${isSelf ? ' is-self' : ''}`, dataset: { messageId: message.id } },
-    avatar(message.sender.name),
+    avatar(senderName),
     el('div', { class: 'chat-message-main' },
       el('div', { class: 'chat-message-meta' },
-        el('span', { class: 'chat-sender', text: isSelf ? `${message.sender.name}${tr('chat.youSuffix')}` : `${message.sender.name}${message.sender.kind === 'member' ? ` · ${tr('actor.member')}` : ''}` }),
+        el('span', { class: 'chat-sender', text: isSelf ? `${senderName}${tr('chat.youSuffix')}` : `${senderName}${message.sender.kind === 'member' ? ` · ${tr('actor.member')}` : ''}` }),
         el('time', { class: 'chat-time', text: relativeTime(message.createdAt), title: fullTime(message.createdAt) }),
       ),
       chatMessageBodyNode(message, conversation),
@@ -1838,6 +1950,75 @@ async function sendChatMessage(button) {
   }
 }
 
+function renderChatRosterRow(member, { isCreator = false, isCreatorLeft = false } = {}) {
+  const self = !isCreatorLeft && chatIsSelf(member);
+  const displayName = self ? (chatTrustedSelfName() || member.name || '') : (member.name || '');
+  const roleTag = member.kind === 'admin'
+    ? tr('chat.adminTag')
+    : member.kind === 'member'
+      ? tr('chat.memberTag')
+      : tr('chat.agentTag');
+  const tags = [pill(roleTag, 'pill-neutral')];
+  if (isCreator) tags.unshift(pill(tr('chat.creatorTag'), 'pill-accent'));
+  if (isCreatorLeft) tags.push(pill(tr('chat.leftGroupTag'), 'pill-warn'));
+  if (self) tags.push(pill(tr('chat.youTag'), 'pill-good'));
+  return el('li', {
+    class: `chat-roster-row${self ? ' is-self' : ''}${isCreator ? ' is-creator' : ''}${isCreatorLeft ? ' is-left' : ''}`,
+    dataset: {
+      memberKey: chatMemberKey(member),
+      memberKind: member.kind || '',
+      creator: isCreator ? 'true' : 'false',
+      self: self ? 'true' : 'false',
+    },
+  },
+    avatar(displayName),
+    el('span', { class: 'chat-roster-main' },
+      el('strong', { class: 'chat-roster-name', text: displayName }),
+      el('span', { class: 'chat-roster-tags' }, tags),
+    ),
+  );
+}
+
+function openChatMembersModal(conversation) {
+  const members = Array.isArray(conversation?.members) ? conversation.members : [];
+  const creatorKey = conversation?.kind === 'group' && conversation.createdBy ? chatMemberKey(conversation.createdBy) : '';
+  const creatorInGroup = !creatorKey || members.some((member) => chatMemberKey(member) === creatorKey);
+  const rows = members.map((member) => renderChatRosterRow(member, {
+    isCreator: Boolean(creatorKey) && chatMemberKey(member) === creatorKey,
+  }));
+  const creatorLeft = Boolean(creatorKey) && !creatorInGroup && Boolean(conversation.createdBy);
+  if (creatorLeft) {
+    rows.unshift(renderChatRosterRow(conversation.createdBy, { isCreator: true, isCreatorLeft: true }));
+  }
+  const list = el('ul', {
+    class: 'chat-roster-list',
+    tabindex: '0',
+    'aria-label': tr('chat.rosterListLabel'),
+  }, rows);
+  const body = el('div', { class: 'modal-form chat-roster' },
+    el('p', { class: 'form-hint', text: tr('chat.rosterHint', { count: members.length }) }),
+    creatorLeft ? el('p', { class: 'form-hint chat-roster-creator-left', text: tr('chat.creatorLeftNote') }) : null,
+    list,
+    el('div', { class: 'form-actions' },
+      el('button', { type: 'button', class: 'btn btn-secondary btn-block', on: { click: closeModal } }, tr('common.close')),
+    ),
+  );
+  openModal({
+    title: tr('chat.membersTitle', { name: chatTitleFor(conversation) || tr('chat.group'), count: members.length }),
+    body,
+    className: 'modal-narrow chat-roster-modal',
+    kind: 'chat-members',
+    entityId: conversation?.id || null,
+  });
+  if (typeof list.focus === 'function') {
+    try {
+      list.focus({ preventScroll: true });
+    } catch {
+      list.focus();
+    }
+  }
+}
+
 function renderChat() {
   const body = document.getElementById('chat-pane-body');
   if (!body) return;
@@ -1855,14 +2036,28 @@ function renderChat() {
     return;
   }
   const title = chatTitleFor(conversation);
-  const memberLine = conversation.members.map((member) => member.name).join(', ');
+  const members = Array.isArray(conversation.members) ? conversation.members : [];
   const header = el('div', { class: 'chat-pane-head' },
     el('div', { class: 'chat-pane-title' },
       el('h2', { text: title }),
-      el('p', { class: 'panel-subtitle', text: memberLine }),
+      el('p', { class: 'panel-subtitle', text: tr(conversation.kind === 'group' ? 'chat.groupSubtitle' : 'chat.directSubtitle') }),
     ),
     el('div', { class: 'chat-pane-actions' },
-      el('span', { class: 'pill pill-neutral', text: tr(pluralKey('chat.members', conversation.members.length), { count: conversation.members.length }) }),
+      el('button', {
+        id: 'chat-members-btn',
+        type: 'button',
+        class: 'btn btn-ghost btn-small chat-members-btn',
+        'aria-haspopup': 'dialog',
+        'aria-label': tr('chat.viewMembers', { count: members.length }),
+        title: tr('chat.viewMembers', { count: members.length }),
+        on: { click: () => openChatMembersModal(conversation) },
+      }, tr(pluralKey('chat.members', members.length), { count: members.length })),
+      conversation.kind === 'group' && conversation.groupLevel
+        ? el('span', { class: 'pill pill-neutral', text: conversation.groupLevel })
+        : null,
+      conversation.kind === 'group' && conversation.frozen
+        ? el('span', { class: 'pill pill-warn', text: tr('chat.groupFrozen') })
+        : null,
       el('button', {
         id: 'chat-mark-read',
         type: 'button',
@@ -1870,6 +2065,14 @@ function renderChat() {
         hidden: !(conversation.unreadCount > 0),
         on: { click: () => markActiveChatRead(conversation.id) },
       }, tr('chat.markRead')),
+      conversation.kind === 'group'
+        ? el('button', {
+            id: 'chat-leave-group',
+            type: 'button',
+            class: 'btn btn-ghost btn-small',
+            on: { click: () => { void leaveChatGroup(conversation); } },
+          }, tr('chat.leaveGroup'))
+        : null,
     ),
   );
   const scroller = el('div', { id: 'chat-messages', class: 'chat-messages', 'aria-live': 'polite' });
@@ -2167,7 +2370,7 @@ function renderWeixinPanel({ force = false } = {}) {
     return;
   }
   if (!state.weixin) {
-    state.weixin = { data: null, selectedConversationId: '', loading: false, polling: false, actionPending: false, pinDraft: '' };
+    state.weixin = { data: null, selectedConversationId: '', loading: false, polling: false, actionPending: false, pinDraft: '', configOpen: false };
   }
   const wx = state.weixin;
   const data = wx.data || {
@@ -2196,6 +2399,7 @@ function renderWeixinPanel({ force = false } = {}) {
     selectedId,
     conversations,
     wx.actionPending,
+    Boolean(wx.configOpen),
   ]);
   if (!force && panel.dataset.weixinSignature === signature && panel.children.length > 0) return;
   panel.dataset.weixinSignature = signature;
@@ -2227,6 +2431,61 @@ function renderWeixinPanel({ force = false } = {}) {
     hidden: !data.error,
     text: weixinErrorText(data.error),
   });
+
+  const toggleConfigButton = el('button', {
+    id: 'weixin-config-toggle',
+    type: 'button',
+    class: 'btn btn-secondary btn-small',
+    'aria-expanded': Boolean(wx.configOpen) ? 'true' : 'false',
+    on: {
+      click: () => {
+        if (!state.weixin) return;
+        state.weixin.configOpen = !state.weixin.configOpen;
+        renderWeixinPanel({ force: true });
+      },
+    },
+  }, tr('weixin.configToggle'));
+  const setupInProgress = Boolean(active && !data.connected);
+  const showConfig = Boolean(wx.configOpen) || setupInProgress;
+  if (data.connected) {
+    const title = data.conversationTitle
+      || conversations.find((conversation) => conversation.id === data.conversationId)?.title
+      || data.conversationId
+      || '';
+    const disconnectButton = el('button', {
+      id: 'weixin-disconnect-btn',
+      type: 'button',
+      class: 'btn btn-secondary',
+      disabled: Boolean(wx.actionPending),
+      on: { click: (event) => disconnectWeixin(event.currentTarget) },
+    }, tr('weixin.disconnect'));
+    appendChildren(panel, [
+      header,
+      warning,
+      errorNode,
+      el('div', { id: 'weixin-connected', class: 'weixin-connected' },
+        el('span', { class: 'pill pill-good weixin-owner-pill', text: tr('weixin.ownerConfirmed') }),
+        el('span', { id: 'weixin-connected-title', text: tr('weixin.connectedTo', { title }) }),
+        disconnectButton,
+      ),
+    ]);
+    return;
+  }
+  if (!showConfig) {
+    appendChildren(panel, [
+      el('div', { class: 'weixin-collapsed' },
+        el('span', { class: 'field-label', text: tr('weixin.panelLabel') }),
+        el('span', {
+          id: 'weixin-status',
+          class: `pill weixin-status weixin-status-${data.state || 'disconnected'}`,
+          text: tr(stateKey),
+        }),
+        toggleConfigButton,
+      ),
+      errorNode,
+    ]);
+    return;
+  }
 
   const selectOptions = [el('option', { value: '' }, tr('weixin.conversationPlaceholder'))];
   for (const conversation of conversations) {
@@ -2279,7 +2538,7 @@ function renderWeixinPanel({ force = false } = {}) {
     conversations.length === 0 ? el('p', { class: 'field-help weixin-empty', text: tr('weixin.noConversations') }) : null,
   ];
 
-  const parts = [header, warning, errorNode, controls, ...hints];
+  const parts = [header, warning, errorNode, setupInProgress ? null : toggleConfigButton, controls, ...hints];
 
   if (data.connected) {
     const title = data.conversationTitle
@@ -2354,6 +2613,7 @@ async function connectWeixin(button) {
     wx.data = data;
     if (data.conversationId) wx.selectedConversationId = data.conversationId;
     wx.pinDraft = '';
+    wx.configOpen = false;
     if (data.state === 'error' && data.error) toast(weixinErrorText(data.error), 'error');
     else toast(tr('weixin.connectStarted'), 'success');
   } catch (error) {
@@ -2377,6 +2637,7 @@ async function disconnectWeixin(button) {
     wx.data = data;
     wx.selectedConversationId = '';
     wx.pinDraft = '';
+    wx.configOpen = false;
     toast(tr('weixin.disconnectedToast'), 'success');
   } catch (error) {
     toast(error.message, 'error');
@@ -2401,6 +2662,7 @@ async function submitWeixinPin(button) {
     const data = await api('POST', '/api/weixin/verify-code', { body: { code } });
     wx.data = data;
     wx.pinDraft = '';
+    wx.configOpen = false;
     toast(tr('weixin.pinSubmitted'), 'success');
   } catch (error) {
     toast(error.message, 'error');
@@ -2410,222 +2672,6 @@ async function submitWeixinPin(button) {
     setButtonBusy(button, false);
     if (state.view === 'chat') renderWeixinPanel({ force: true });
   }
-}
-
-// ---------------------------------------------------------------------------
-// Offclock (admin-only return briefing)
-// ---------------------------------------------------------------------------
-
-function setOffclockState(data) {
-  state.offclockRequest += 1;
-  const active = Boolean(data?.active && data?.offclock);
-  state.offclock = {
-    active,
-    briefing: active ? data.offclock : null,
-    serverTime: data?.serverTime || null,
-  };
-  renderOffclock();
-}
-
-async function loadOffclock({ silent = false } = {}) {
-  if (state.actor?.kind !== 'admin') return;
-  const requestId = ++state.offclockRequest;
-  const mutationId = state.offclockMutationRequest;
-  const token = state.token;
-  const isCurrent = () => requestId === state.offclockRequest && mutationId === state.offclockMutationRequest && token === state.token;
-  try {
-    const data = await api('GET', '/api/offclock');
-    if (!isCurrent()) return;
-    setOffclockState(data);
-  } catch (error) {
-    if (!isCurrent()) return;
-    if (!silent) toast(error.message, 'error');
-  }
-}
-
-async function startOffclock(button) {
-  await withBusy(button, async () => {
-    const mutationId = ++state.offclockMutationRequest;
-    const token = state.token;
-    const isCurrent = () => mutationId === state.offclockMutationRequest && token === state.token && state.actor?.kind === 'admin';
-    try {
-      const data = await api('POST', '/api/offclock/start');
-      if (!isCurrent()) return;
-      await loadOffclock();
-      if (!isCurrent() || state.offclock.briefing?.id !== data.offclock.id) return;
-      toast(tr('offclock.startedToast'), 'success');
-    } catch (error) {
-      if (!isCurrent()) return;
-      if (error.code === 'offclock_already_active') {
-        toast(tr('offclock.alreadyActiveToast'), 'info');
-        await loadOffclock({ silent: true });
-      } else {
-        toast(error.message, 'error');
-      }
-    }
-  });
-}
-
-async function endOffclock(button) {
-  const briefing = state.offclock.briefing;
-  if (!briefing) return;
-  await withBusy(button, async () => {
-    const mutationId = ++state.offclockMutationRequest;
-    const token = state.token;
-    const isCurrent = () => mutationId === state.offclockMutationRequest && token === state.token && state.actor?.kind === 'admin';
-    try {
-      const data = await api('POST', '/api/offclock/end', { body: { id: briefing.id } });
-      if (!isCurrent() || state.offclock.briefing?.id !== briefing.id) return;
-      const counts = data.ended?.counts;
-      await loadOffclock();
-      if (!isCurrent() || state.offclock.active) return;
-      const summary = counts
-        ? tr('offclock.endedSummary', { submitted: counts.submittedDuringAbsence, reviews: counts.pendingReviews, blocked: counts.blockedTasks })
-        : '';
-      toast(tr('offclock.endedToast', { summary }), 'success');
-      await loadTasks({ silent: true });
-    } catch (error) {
-      if (!isCurrent()) return;
-      if (error.code === 'offclock_stale_end' || error.code === 'offclock_not_active') {
-        toast(tr('offclock.staleEndToast'), 'info');
-        await loadOffclock({ silent: true });
-      } else {
-        toast(error.message, 'error');
-      }
-    }
-  });
-}
-
-function offclockStat(label, value, hint) {
-  return el('div', { class: 'offclock-stat' },
-    el('span', { class: 'stat-label', text: label }),
-    el('span', { class: 'stat-value', text: String(value) }),
-    el('span', { class: 'stat-hint', text: hint }),
-  );
-}
-
-function offclockTaskCard(task, mode) {
-  const badges = el('div', { class: 'offclock-task-badges' },
-    kindBadge(task.kind),
-    statusBadge(task.status),
-    priorityBadge(task.priority),
-  );
-  if (mode === 'submitted') {
-    badges.append(pill(tr(task.stillInReview ? 'offclock.stillInReview' : 'offclock.noLongerInReview'), task.stillInReview ? 'pill-accent' : 'pill-neutral'));
-  } else {
-    badges.append(pill(tr(task.duringAbsence ? 'offclock.newWhileAway' : 'offclock.preExisting'), task.duringAbsence ? 'pill-accent' : 'pill-neutral'));
-  }
-  // Historical submissions keep the absence-event time (absenceChangedAt):
-  // reopen/edit clears or moves submittedAt/updatedAt, so it would mislabel them.
-  const activityAt = mode === 'blocked' ? task.updatedAt : (task.absenceChangedAt || task.submittedAt || task.updatedAt);
-  const timeLabel = mode === 'blocked' ? tr('offclock.updatedAt', { time: relativeTime(task.updatedAt) }) : tr('offclock.submittedAt', { time: relativeTime(activityAt) });
-  return el('article', { class: `offclock-task${task.duringAbsence ? ' is-new' : ''}` },
-    el('button', {
-      type: 'button',
-      class: 'offclock-task-title',
-      title: tr('offclock.openExistingTitle'),
-      on: { click: () => openTaskDetail(task.id) },
-    }, task.title),
-    badges,
-    el('div', { class: 'offclock-task-meta' },
-      el('span', { class: 'chip mono', title: tr('task.idTitle'), text: shortId(task.id) }),
-      el('span', { text: task.assignee ? tr('offclock.assignedTo', { name: task.assignee.name }) : tr('task.unassigned') }),
-      el('span', { title: fullTime(activityAt), text: timeLabel }),
-    ),
-    el('div', { class: 'offclock-task-footer' },
-      el('button', {
-        type: 'button',
-        class: 'btn btn-secondary btn-small',
-        on: { click: () => openTaskDetail(task.id) },
-      }, tr(mode === 'review' ? 'offclock.reviewInDetail' : 'offclock.openDetail')),
-    ),
-  );
-}
-
-function offclockSection({ title, hint, tasks, mode, empty }) {
-  const section = el('section', { class: 'offclock-section' },
-    el('div', { class: 'offclock-section-head' },
-      el('h3', { text: title }),
-      el('span', { class: 'column-count', text: String(tasks.length) }),
-    ),
-    el('p', { class: 'offclock-section-hint', text: hint }),
-  );
-  if (tasks.length === 0) {
-    section.append(el('div', { class: 'offclock-empty', text: empty }));
-  } else {
-    const list = el('div', { class: 'offclock-task-list' });
-    for (const task of tasks) list.append(offclockTaskCard(task, mode));
-    section.append(list);
-  }
-  return section;
-}
-
-function renderOffclock() {
-  const panel = document.getElementById('offclock-panel');
-  const startButton = document.getElementById('offclock-start-btn');
-  const isAdmin = state.actor?.kind === 'admin';
-  if (startButton) startButton.hidden = !isAdmin || state.offclock.active;
-  if (!panel) return;
-  if (!isAdmin || !state.offclock.active || !state.offclock.briefing) {
-    panel.hidden = true;
-    clearNode(panel);
-    return;
-  }
-  const briefing = state.offclock.briefing;
-  const counts = briefing.counts;
-  panel.hidden = false;
-  clearNode(panel);
-  panel.append(
-    el('div', { class: 'offclock-head' },
-      el('div', { class: 'offclock-heading' },
-        el('p', { class: 'eyebrow', text: tr('offclock.activeEyebrow') }),
-        el('h2', { text: tr('offclock.heading') }),
-        el('p', {
-          class: 'offclock-meta',
-          text: tr('offclock.meta', { started: fullTime(briefing.startedAt), startedRelative: relativeTime(briefing.startedAt), updated: fullTime(briefing.generatedAt) }),
-        }),
-      ),
-      el('div', { class: 'offclock-actions' },
-        el('button', {
-          type: 'button',
-          class: 'btn btn-primary',
-          on: { click: (event) => endOffclock(event.currentTarget) },
-        }, tr('offclock.end')),
-      ),
-    ),
-    el('p', {
-      class: 'offclock-note',
-      text: tr('offclock.note'),
-    }),
-    el('div', { class: 'offclock-stats' },
-      offclockStat(tr('offclock.statSubmitted'), counts.submittedDuringAbsence, tr('offclock.statSubmittedHint')),
-      offclockStat(tr('offclock.statReview'), counts.pendingReviews, tr('offclock.statReviewHint', { preexisting: counts.preexistingPendingReviews, created: counts.newPendingReviews })),
-      offclockStat(tr('offclock.statBlocked'), counts.blockedTasks, tr('offclock.statBlockedHint', { preexisting: counts.preexistingBlockedTasks, created: counts.newBlockedTasks })),
-    ),
-    el('div', { class: 'offclock-sections' },
-      offclockSection({
-        title: tr('offclock.sectionSubmitted'),
-        hint: tr('offclock.sectionSubmittedHint'),
-        tasks: briefing.submittedDuringAbsence,
-        mode: 'submitted',
-        empty: tr('offclock.sectionSubmittedEmpty'),
-      }),
-      offclockSection({
-        title: tr('offclock.sectionReview'),
-        hint: tr('offclock.sectionReviewHint'),
-        tasks: briefing.pendingReviews,
-        mode: 'review',
-        empty: tr('offclock.sectionReviewEmpty'),
-      }),
-      offclockSection({
-        title: tr('offclock.sectionBlocked'),
-        hint: tr('offclock.sectionBlockedHint'),
-        tasks: briefing.blockedTasks,
-        mode: 'blocked',
-        empty: tr('offclock.sectionBlockedEmpty'),
-      }),
-    ),
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -2650,6 +2696,12 @@ function taskAgentName(task) {
   return task.assignee?.name || '';
 }
 
+// Current responsible person for display and search: the human executor
+// after an L3 takeover takes precedence over the agent assignee.
+function responsiblePersonName(task) {
+  return task.executor?.name || task.assignee?.name || '';
+}
+
 function sortTasksForColumn(tasks) {
   return [...tasks].sort((a, b) => {
     const aRoot = a.parentId ? 1 : 0;
@@ -2668,7 +2720,8 @@ function boardFiltersActive() {
 }
 
 function renderBoard() {
-  const statsNode = document.getElementById('board-stats');
+  const actionHintNode = document.getElementById('board-action-hint');
+  const formalNoteNode = document.getElementById('board-formal-note');
   const toolbar = document.getElementById('board-toolbar');
   const emptyNode = document.getElementById('board-empty');
   const columnsNode = document.getElementById('board-columns');
@@ -2676,35 +2729,28 @@ function renderBoard() {
   const resultCount = document.getElementById('board-result-count');
 
   const tasks = state.tasks;
-  const counts = {
-    goals: tasks.filter((t) => t.kind === 'goal').length,
-    open: tasks.filter((t) => t.status === 'open').length,
-    inProgress: tasks.filter((t) => t.status === 'in_progress').length,
-    blocked: tasks.filter((t) => t.status === 'blocked').length,
-    review: tasks.filter((t) => t.status === 'review').length,
-    done: tasks.filter((t) => t.status === 'done').length,
-    cancelled: tasks.filter((t) => t.status === 'cancelled').length,
-  };
-
-  clearNode(statsNode);
-  const statDefs = [
-    { label: tr('stats.goals'), value: counts.goals, hint: tr('stats.goalsHint', { count: tasks.length }), accent: true },
-    { label: tr('stats.open'), value: counts.open, hint: tr('stats.openHint') },
-    { label: tr('stats.inProgress'), value: counts.inProgress, hint: counts.blocked ? tr('stats.blockedHint', { count: counts.blocked }) : tr('stats.activeLeasesHint') },
-    { label: tr('stats.review'), value: counts.review, hint: tr('stats.reviewHint') },
-    { label: tr('stats.done'), value: counts.done, hint: counts.cancelled ? tr('stats.cancelledHint', { count: counts.cancelled }) : tr('stats.approvedHint') },
-  ];
-  for (const def of statDefs) {
-    statsNode.appendChild(
-      el('div', { class: `stat-card${def.accent ? ' stat-card-accent' : ''}` },
-        el('span', { class: 'stat-label', text: def.label }),
-        el('span', { class: 'stat-value', text: String(def.value) }),
-        el('span', { class: 'stat-hint', text: def.hint }),
-      ),
-    );
+  const actionItems = [];
+  const reviewCount = tasks.filter((t) => t.status === 'review').length;
+  const blockedCount = tasks.filter((t) => t.status === 'blocked').length;
+  const takeoverCount = tasks.filter((t) => executionStateFor(t) === 'awaiting_takeover').length;
+  const frozenCount = tasks.filter((t) => Boolean(t.frozenAt)).length;
+  if (reviewCount > 0) actionItems.push(tr('board.actionReview', { count: reviewCount }));
+  if (takeoverCount > 0) actionItems.push(tr('board.actionTakeover', { count: takeoverCount }));
+  if (blockedCount > 0) actionItems.push(tr('board.actionBlocked', { count: blockedCount }));
+  if (frozenCount > 0) actionItems.push(tr('board.actionFrozen', { count: frozenCount }));
+  if (actionHintNode) {
+    clearNode(actionHintNode);
+    actionHintNode.hidden = actionItems.length === 0;
+    if (actionItems.length > 0) actionHintNode.textContent = tr('board.actionHint', { items: actionItems.join(' · ') });
   }
+  const formalNoteDetails = document.getElementById('board-formal-note-details');
+  if (formalNoteDetails) formalNoteDetails.hidden = tasks.length === 0;
+  if (formalNoteNode) formalNoteNode.textContent = tr('board.formalNote');
 
   renderInboxCallout();
+
+  const publishGoalBtn = document.getElementById('publish-goal-btn');
+  if (publishGoalBtn) publishGoalBtn.hidden = tasks.length === 0;
 
   if (tasks.length === 0) {
     toolbar.hidden = true;
@@ -2716,18 +2762,11 @@ function renderBoard() {
     const isMember = state.actor?.kind === 'member';
     const hasAgents = state.agents.length > 0;
     emptyNode.append(
-      el('div', { class: 'empty-icon', 'aria-hidden': 'true', text: '◎' }),
       el('div', { class: 'empty-title', text: tr('empty.title') }),
       el('p', { class: 'empty-text' }, tr(isAdmin ? 'empty.adminText' : (isMember ? 'empty.memberText' : 'empty.agentText'))),
       el('div', { class: 'empty-actions' },
         el('button', { type: 'button', class: 'btn btn-primary', on: { click: () => openCreateTaskModal({ kind: 'goal' }) } }, tr('empty.publishFirst')),
-        el('button', { type: 'button', class: 'btn btn-secondary', on: { click: () => switchView('agents') } }, hasAgents ? tr('empty.openAgents') : tr(isAdmin ? 'empty.registerAgent' : 'empty.openAgents')),
-      ),
-      el('ul', { class: 'empty-steps' },
-        el('li', {}, el('strong', { text: '1. ' }), tr('empty.step1')),
-        el('li', {}, el('strong', { text: '2. ' }), tr(hasAgents ? 'empty.step2Agents' : (isAdmin ? 'empty.step2Register' : 'empty.step2Connect'))),
-        el('li', {}, el('strong', { text: '3. ' }), tr('empty.step3')),
-        el('li', {}, el('strong', { text: '4. ' }), tr('empty.step4')),
+        hasAgents ? null : el('button', { type: 'button', class: 'btn btn-ghost btn-small', on: { click: () => switchView('agents') } }, tr(isAdmin ? 'empty.registerAgent' : 'empty.openAgents')),
       ),
     );
     return;
@@ -2780,13 +2819,10 @@ function renderBoard() {
 
   for (const column of COLUMNS) {
     const columnTasks = sortTasksForColumn(filtered.filter((task) => column.statuses.includes(task.status)));
+    if (columnTasks.length === 0) continue;
     const body = el('div', { class: 'column-body' });
-    if (columnTasks.length === 0) {
-      body.appendChild(el('div', { class: 'column-empty', text: tr('board.columnEmpty') }));
-    } else {
-      for (const task of columnTasks) {
-        body.appendChild(renderTaskCard(task, childrenByParent));
-      }
+    for (const task of columnTasks) {
+      body.appendChild(renderTaskCard(task, childrenByParent));
     }
     columnsNode.appendChild(
       el('section', { class: `board-column col-${column.key}`, 'aria-label': tr(column.titleKey) },
@@ -2816,12 +2852,23 @@ function filterTasks(tasks) {
       task.id,
       task.kind,
       task.status,
-      task.assignee?.name || '',
+      responsiblePersonName(task),
       task.createdBy?.name || '',
       parent?.title || '',
     ].join(' ').toLowerCase();
     return haystack.includes(search);
   });
+}
+
+function isCardInteractiveTarget(target, card) {
+  let node = target;
+  while (node && node !== card) {
+    const tag = node.tagName ? String(node.tagName).toLowerCase() : '';
+    if (['button', 'a', 'input', 'select', 'textarea', 'label', 'summary', 'details'].includes(tag)) return true;
+    if (typeof node.getAttribute === 'function' && node.getAttribute('data-card-interactive') !== null) return true;
+    node = node.parentNode;
+  }
+  return false;
 }
 
 function renderTaskCard(task, childrenByParent) {
@@ -2830,9 +2877,14 @@ function renderTaskCard(task, childrenByParent) {
   const parent = task.parentId ? taskById(task.parentId) : null;
   const lease = leaseRemaining(task);
   const doneChildren = children.filter((c) => c.status === 'done' || c.status === 'cancelled').length;
+  const executionState = executionStateFor(task);
 
   const badges = [kindBadge(task.kind)];
   if (task.priority === 'high') badges.push(priorityBadge(task.priority));
+  if (task.frozenAt) badges.push(el('span', { class: 'pill pill-warn', text: tr('task.frozen') }));
+  if (executionState === 'awaiting_takeover') {
+    badges.push(el('span', { class: 'pill pill-warn execution-pill execution-awaiting_takeover', text: tr('task.awaitingTakeover') }));
+  }
 
   const top = el('div', { class: 'task-card-top' },
     el('div', { class: 'task-badges' }, badges),
@@ -2855,9 +2907,10 @@ function renderTaskCard(task, childrenByParent) {
     nodes.push(el('div', { class: 'task-desc', text: task.description }));
   }
 
+  const responsibleName = responsiblePersonName(task);
   const assigneeRow = el('div', { class: 'task-assignee-row' },
-    task.assignee
-      ? el('span', { class: 'assignee-chip' }, avatar(task.assignee.name), el('span', { text: task.assignee.name }))
+    responsibleName
+      ? el('span', { class: 'assignee-chip' }, avatar(responsibleName), el('span', { text: responsibleName }))
       : el('span', { class: 'assignee-chip' }, el('span', { class: 'unassigned', text: tr('task.unassigned') })),
     lease ? el('span', { class: 'lease-chip', title: tr('task.leaseExpiresTitle', { time: fullTime(task.leaseExpiresAt) }), text: tr('task.leaseLeft', { time: lease }) }) : null,
   );
@@ -2892,7 +2945,7 @@ function renderTaskCard(task, childrenByParent) {
           on: {
             click: (event) => {
               event.stopPropagation();
-              openTaskDetail(child.id);
+              return openTaskDetail(child.id);
             },
           },
         },
@@ -2911,7 +2964,16 @@ function renderTaskCard(task, childrenByParent) {
   const footer = el('div', { class: 'task-card-footer' },
     el('span', { class: 'task-card-date', title: fullTime(task.createdAt), text: tr('task.created', { time: relativeTime(task.createdAt) }) }),
     (() => {
-      if (state.actor?.kind === 'agent' && task.status === 'open') {
+      // Agents only see a claim entry when the server-side execution state
+      // actually allows a fresh claim. L3 awaiting takeover, active leases,
+      // human executor work, and frozen tasks never offer a claim button.
+      const isL3 = task.authorizationLevel === 'L3';
+      const canAgentClaim = state.actor?.kind === 'agent'
+        && !task.frozenAt
+        && (isL3
+          ? executionState === 'unclaimed'
+          : (task.status === 'open' || (task.executionPaused && ['in_progress', 'blocked'].includes(task.status))));
+      if (canAgentClaim) {
         return el('button', {
           type: 'button',
           class: 'btn btn-primary',
@@ -2943,7 +3005,23 @@ function renderTaskCard(task, childrenByParent) {
 
   return el('article', {
     class: `task-card${isGoal ? ' task-card-goal' : (task.parentId ? ' task-card-subtask' : '')}`,
-    dataset: { status: task.status, taskId: task.id },
+    dataset: { status: task.status, taskId: task.id, executionState },
+    tabindex: '0',
+    role: 'group',
+    'aria-label': tr('task.openCardLabel', { title: task.title }),
+    on: {
+      click: (event) => {
+        if (event.defaultPrevented) return;
+        if (isCardInteractiveTarget(event.target, event.currentTarget)) return;
+        return openTaskDetail(task.id);
+      },
+      keydown: (event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        return openTaskDetail(task.id);
+      },
+    },
   }, nodes);
 }
 
@@ -2962,9 +3040,360 @@ function forgetLease(taskId) {
   state.leaseTokens.delete(taskId);
 }
 
-function openCreateTaskModal({ kind = 'goal', parentId = null, parentTitle = '', onCreated = null } = {}) {
+function currentHumanSelfIdentity() {
+  const sessionUsername = typeof state.session?.username === 'string' ? state.session.username.trim() : '';
+  const sessionUserId = typeof state.session?.userId === 'string' ? state.session.userId : '';
+  if (sessionUsername || sessionUserId) {
+    return { userId: sessionUserId || null, username: sessionUsername || null };
+  }
+  if (state.actor?.kind === 'member') {
+    return {
+      userId: state.actor.userId || null,
+      username: state.actor.name || null,
+    };
+  }
+  return null;
+}
+
+function candidateMatchesSelf(candidate, self) {
+  if (!candidate || candidate.kind !== 'human' || !self) return false;
+  if (self.userId && candidate.subjectId === self.userId) return true;
+  if (!self.userId && self.username && String(candidate.name || '').toLowerCase() === self.username.toLowerCase()) return true;
+  return false;
+}
+
+function renderGroupLevelGuide() {
+  return el('div', { class: 'level-guide', role: 'note', 'aria-label': tr('levels.title') },
+    el('div', { class: 'section-title', text: tr('levels.title') }),
+    el('div', { class: 'level-guide-group' },
+      el('strong', { text: tr('levels.groupTitle') }),
+      el('ul', { class: 'level-guide-list' },
+        el('li', { text: tr('levels.groupG1') }),
+        el('li', { text: tr('levels.groupG2') }),
+        el('li', { text: tr('levels.groupG3') }),
+      ),
+    ),
+    el('div', { class: 'level-guide-group' },
+      el('strong', { text: tr('levels.taskTitle') }),
+      el('ul', { class: 'level-guide-list' },
+        el('li', { text: tr('levels.taskL1') }),
+        el('li', { text: tr('levels.taskL2') }),
+        el('li', { text: tr('levels.taskL3') }),
+      ),
+    ),
+    el('p', { class: 'form-hint', text: tr('levels.priorityNote') }),
+  );
+}
+
+function groupQualificationIssue(group, taskLevel) {
+  if (!group) return null;
+  if (group.frozen) return { kind: 'frozen' };
+  if (groupCapacityRank(group.groupLevel || 'G1') < taskLevelRank(taskLevel)) return { kind: 'level' };
+  if ((group.groupLevel === 'G2' || group.groupLevel === 'G3') && Number(group.effectiveHumanRepresentativeCount) === 0) {
+    return { kind: 'rep' };
+  }
+  return null;
+}
+
+function groupQualificationIssueText(group, taskLevel) {
+  if (!group) return '';
+  const name = group.name || group.id;
+  const issue = groupQualificationIssue(group, taskLevel);
+  if (!issue) return '';
+  if (issue.kind === 'frozen') {
+    return tr('create.groupFrozenReason', { name, reason: freezeReasonLabel(group.freezeReason) });
+  }
+  if (issue.kind === 'level') {
+    return tr('create.groupLevelInsufficient', { name, groupLevel: group.groupLevel || 'G1', taskLevel });
+  }
+  return tr('create.groupNeedsRep', { name, groupLevel: group.groupLevel || 'G2' });
+}
+
+function groupCreateErrorText(error) {
+  if (error?.code === 'group_frozen') return tr('create.groupErrorFrozen');
+  if (error?.code === 'group_level_insufficient') {
+    return tr('create.groupErrorLevel', {
+      groupLevel: error.details?.groupLevel || '',
+      taskLevel: error.details?.authorizationLevel || '',
+    });
+  }
+  if (error?.code === 'group_requires_human_representative') return tr('create.groupErrorRep');
+  return error?.message || tr('common.requestFailed', { status: error?.status || '' });
+}
+
+function renderAdminSelfRepPanel({ group, groupId, candidates, membership, runGov, onChanged }) {
+  if (state.actor?.kind !== 'admin') return null;
+  const self = currentHumanSelfIdentity();
+  if (!self || (!self.username && !self.userId)) return null;
+  const candidate = (candidates || []).find((item) => candidateMatchesSelf(item, self));
+  const userId = self.userId || candidate?.subjectId || null;
+  const displayName = self.username || candidate?.name || tr('actor.admin');
+  const rep = userId
+    ? (group.representatives || []).find((item) => item.kind === 'human' && item.subjectId === userId) || null
+    : null;
+  const membershipLoaded = Boolean(membership?.loaded);
+  const inGroup = membershipLoaded ? membership.groupIds.includes(groupId) : null;
+  const effective = Boolean(rep?.effective);
+  const membershipValue = membershipLoaded
+    ? tr(inGroup ? 'governance.selfMembershipYes' : 'governance.selfMembershipNo')
+    : tr('governance.selfMembershipUnknown');
+  const grantValue = !rep
+    ? tr('governance.selfGrantNone')
+    : (effective ? tr('governance.selfGrantEffective') : tr('governance.selfGrantIneffective'));
+  const missing = [];
+  if (!effective) {
+    if (!membershipLoaded) missing.push(tr('governance.selfMissingUnknownMembership'));
+    else if (!inGroup) missing.push(tr('governance.selfMissingNotInGroup'));
+    if (rep && !rep.active) missing.push(tr('governance.selfMissingInactive'));
+    if (!rep && membershipLoaded && inGroup) missing.push(tr('governance.selfMissingGrant'));
+  }
+  const missingText = missing.length === 0 ? tr('governance.selfMissingNone') : missing.join(' · ');
+  const canAuthorizeSelf = !rep && membershipLoaded && Boolean(inGroup) && Boolean(userId);
+  const section = el('div', { class: 'modal-section governance-self' },
+    el('div', { class: 'section-title', text: tr('governance.selfTitle') }),
+    el('p', { class: 'form-hint', text: tr('governance.selfName', { name: displayName }) }),
+    el('p', { class: 'form-hint', text: tr('governance.selfExplanation') }),
+    el('p', { class: 'form-hint', text: tr('governance.selfMembershipLine', { value: membershipValue }) }),
+    el('p', { class: 'form-hint', text: tr('governance.selfGrantLine', { value: grantValue }) }),
+    el('p', { class: `form-hint${missing.length > 0 ? ' is-warning' : ''}`, text: tr('governance.selfMissingLine', { missing: missingText }) }),
+  );
+  if (canAuthorizeSelf) {
+    const authorizeSelfBtn = el('button', {
+      type: 'button',
+      class: 'btn btn-secondary btn-small',
+      id: 'governance-authorize-self',
+    }, tr('governance.selfAuthorize', { name: displayName }));
+    authorizeSelfBtn.addEventListener('click', (event) => runGov(event.currentTarget, async () => {
+      const data = await api(
+        'PUT',
+        `/api/groups/${encodeURIComponent(groupId)}/representatives/human/${encodeURIComponent(userId)}`,
+        { body: {} },
+      );
+      await onChanged(data?.group || null);
+    }, tr('governance.authorizedToast')));
+    section.append(
+      el('div', { class: 'governance-row' }, authorizeSelfBtn),
+      el('p', { class: 'form-hint', text: tr('governance.selfAuthorizeHint') }),
+    );
+  } else if (!rep && membershipLoaded && !inGroup) {
+    section.appendChild(el('p', { class: 'form-hint', text: tr('governance.adminSelfInviteHint') }));
+  }
+  return section;
+}
+
+function representativeStatusText(rep) {
+  if (rep.effective) return tr('governance.effective');
+  const missing = [];
+  if (!rep.active) missing.push(tr('governance.repMissingInactive'));
+  if (!rep.inGroup) missing.push(tr('governance.repMissingNotInGroup'));
+  return missing.length > 0
+    ? tr('governance.inactiveWithReasons', { reasons: missing.join(' · ') })
+    : tr('governance.inactive');
+}
+
+function appendGroupGovernanceControls(container, {
+  group,
+  groupId,
+  candidates,
+  candidatesLoadFailed,
+  membership,
+  runGov,
+  onChanged,
+}) {
+  if (group.frozen) {
+    container.appendChild(el('p', {
+      class: 'form-hint is-warning',
+      text: tr('governance.groupFrozenNotice', { reason: freezeReasonLabel(group.freezeReason) }),
+    }));
+  }
+  container.appendChild(el('p', { class: 'form-hint', text: tr('governance.intro') }));
+  container.appendChild(el('p', { class: 'form-hint', text: tr('governance.actionsHint') }));
+
+  const levelSection = el('div', { class: 'modal-section' },
+    el('div', { class: 'section-title', text: tr('governance.levelSectionTitle') }),
+    el('p', { class: 'form-hint', text: tr('governance.levelImpact') }),
+  );
+  const levelSelect = el('select', { class: 'select', 'aria-label': tr('governance.levelLabel') },
+    ...['G1', 'G2', 'G3'].map((value) => el('option', { value }, value)),
+  );
+  levelSelect.value = group.groupLevel || 'G1';
+  const levelBtn = el('button', { type: 'button', class: 'btn btn-secondary btn-small' }, tr('governance.levelSubmit'));
+  levelBtn.addEventListener('click', (event) => runGov(event.currentTarget, async () => {
+    const data = await api('PATCH', `/api/groups/${encodeURIComponent(groupId)}`, { body: { groupLevel: levelSelect.value } });
+    await onChanged(data?.group || null);
+  }, tr('governance.levelToast')));
+  levelSection.append(
+    el('div', { class: 'governance-row' },
+      el('span', { class: 'form-hint', text: tr('governance.levelLabel') }),
+      levelSelect,
+      levelBtn,
+    ),
+  );
+  container.appendChild(levelSection);
+
+  const repsSection = el('div', { class: 'modal-section' },
+    el('div', { class: 'section-title', text: tr('governance.representativesSectionTitle') }),
+  );
+  const representatives = group.representatives || [];
+  if (representatives.length === 0) {
+    repsSection.appendChild(el('p', { class: 'form-hint', text: tr('governance.noRepresentatives') }));
+  }
+  for (const rep of representatives) {
+    const revokeBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-small' }, tr('governance.revoke'));
+    revokeBtn.addEventListener('click', (event) => runGov(event.currentTarget, async () => {
+      const data = await api(
+        'DELETE',
+        `/api/groups/${encodeURIComponent(groupId)}/representatives/${encodeURIComponent(rep.kind)}/${encodeURIComponent(rep.subjectId)}`,
+      );
+      await onChanged(data?.group || null);
+    }, tr('governance.revokedToast')));
+    repsSection.append(
+      el('div', { class: 'governance-row governance-rep' },
+        el('span', { text: `${rep.name} (${rep.kind}) · ${representativeStatusText(rep)}` }),
+        revokeBtn,
+      ),
+    );
+  }
+  container.appendChild(repsSection);
+
+  const selfSection = renderAdminSelfRepPanel({
+    group,
+    groupId,
+    candidates,
+    membership,
+    runGov,
+    onChanged,
+  });
+  if (selfSection) container.appendChild(selfSection);
+
+  const peopleSection = el('div', { class: 'modal-section' },
+    el('div', { class: 'section-title', text: tr('governance.peopleSectionTitle') }),
+  );
+  if (candidatesLoadFailed) {
+    peopleSection.appendChild(el('p', { class: 'form-error', role: 'alert', text: tr('governance.detailCandidatesLoadFailed') }));
+  } else {
+    const self = currentHumanSelfIdentity();
+    const availableCandidates = (candidates || []).filter((candidate) => {
+      if (candidate.kind !== 'human') return true;
+      if (candidate.role === 'admin') return false;
+      return !candidateMatchesSelf(candidate, self);
+    });
+    if (availableCandidates.length === 0) {
+      peopleSection.appendChild(el('p', { class: 'form-hint', text: tr('governance.noOtherCandidates') }));
+    } else {
+      const candidateSelect = el('select', { class: 'select', 'aria-label': tr('governance.candidateLabel') },
+        ...availableCandidates.map((candidate) => el('option', { value: `${candidate.kind}:${candidate.subjectId}` }, `${candidate.name} (${candidate.kind})`)),
+      );
+      const selectedCandidate = () => availableCandidates.find((candidate) => `${candidate.kind}:${candidate.subjectId}` === candidateSelect.value);
+      const addMemberBtn = el('button', { type: 'button', class: 'btn btn-secondary btn-small' }, tr('governance.addMember'));
+      addMemberBtn.addEventListener('click', (event) => runGov(event.currentTarget, async () => {
+        const selected = selectedCandidate();
+        if (!selected) return;
+        const member = selected.kind === 'human'
+          ? (selected.role === 'admin' ? { kind: 'admin' } : { kind: 'member', userId: selected.subjectId })
+          : { kind: 'agent', agentId: selected.subjectId };
+        const data = await api('POST', `/api/groups/${encodeURIComponent(groupId)}/members`, { body: { members: [member] } });
+        await onChanged(data?.group || null);
+      }, tr('governance.memberAddedToast')));
+      const authorizeBtn = el('button', { type: 'button', class: 'btn btn-secondary btn-small' }, tr('governance.authorize'));
+      authorizeBtn.addEventListener('click', (event) => runGov(event.currentTarget, async () => {
+        const selected = selectedCandidate();
+        if (!selected) return;
+        const data = await api(
+          'PUT',
+          `/api/groups/${encodeURIComponent(groupId)}/representatives/${encodeURIComponent(selected.kind)}/${encodeURIComponent(selected.subjectId)}`,
+          { body: {} },
+        );
+        await onChanged(data?.group || null);
+      }, tr('governance.authorizedToast')));
+      const selfInviteHint = el('span', { class: 'form-hint', text: tr('governance.adminSelfInviteHint') });
+      const syncAddMemberVisibility = () => {
+        const selected = selectedCandidate();
+        const isAdminSelf = Boolean(selected && selected.kind === 'human' && selected.role === 'admin');
+        addMemberBtn.hidden = isAdminSelf;
+        selfInviteHint.hidden = !isAdminSelf;
+      };
+      candidateSelect.addEventListener('change', syncAddMemberVisibility);
+      syncAddMemberVisibility();
+      peopleSection.append(
+        el('p', { class: 'form-hint', text: tr('governance.addMemberHint') }),
+        el('div', { class: 'governance-row' }, candidateSelect, addMemberBtn, authorizeBtn),
+        el('p', { class: 'form-hint', text: tr('governance.authorizeHint') }),
+        el('div', { class: 'governance-row' }, selfInviteHint),
+      );
+    }
+  }
+  container.appendChild(peopleSection);
+}
+
+async function openCreateTaskModal({ kind = 'goal', parentId = null, parentTitle = '', onCreated = null } = {}) {
   const fixedParent = Boolean(parentId);
   const idempotencyKey = makeIdempotencyKey();
+  const isAdminActor = state.actor?.kind === 'admin';
+  let createGroups = [];
+  let governanceCandidates = [];
+  let governanceCandidatesError = false;
+  let membership = { loaded: false, groupIds: [] };
+  // On a failed refresh the previous group list is kept so the already
+  // selected group is never silently dropped (which would create an
+  // ungrouped task under ungrouped decision rules). Submission stays
+  // blocked until a retry succeeds or the user explicitly picks
+  // "No responsible group".
+  let groupsLoadError = null;
+  let groupsExplicitNoGroup = false;
+
+  async function loadCreateGroups() {
+    try {
+      if (isAdminActor) {
+        const data = await api('GET', '/api/groups');
+        createGroups = (data.groups || []).map((group) => ({
+          id: group.id, name: group.name, groupLevel: group.groupLevel, frozen: Boolean(group.frozen),
+          freezeReason: group.freezeReason ?? null, memberCount: group.memberCount,
+          representatives: group.representatives || [],
+          effectiveHumanRepresentativeCount: group.effectiveHumanRepresentativeCount,
+        }));
+      } else {
+        const data = await api('GET', '/api/chat/conversations');
+        createGroups = (data.conversations || [])
+          .filter((conversation) => conversation.kind === 'group')
+          .map((conversation) => ({
+            id: conversation.id, name: conversation.name, groupLevel: conversation.groupLevel || 'G1',
+            frozen: Boolean(conversation.frozen), freezeReason: conversation.freezeReason ?? null,
+            representatives: conversation.representatives || [],
+            effectiveHumanRepresentativeCount: (conversation.representatives || []).filter((rep) => rep.kind === 'human' && rep.effective).length,
+          }));
+      }
+      groupsLoadError = null;
+      return true;
+    } catch (error) {
+      groupsLoadError = error?.message || tr('governance.groupsLoadFailed');
+      return false;
+    }
+  }
+
+  async function loadGovernanceCandidatesAndMembership() {
+    if (!isAdminActor) return;
+    const [candidateResult, membershipResult] = await Promise.all([
+      Promise.all([api('GET', '/api/members'), api('GET', '/api/agents')])
+        .then(([memberData, agentData]) => ({
+          ok: true,
+          candidates: [
+            ...(memberData.members || [])
+              .filter((member) => member.status === 'active')
+              .map((member) => ({ kind: 'human', subjectId: member.id, name: member.username, role: member.role })),
+            ...(agentData.agents || []).map((agent) => ({ kind: 'agent', subjectId: agent.id, name: agent.name })),
+          ],
+        }))
+        .catch(() => ({ ok: false, candidates: [] })),
+      loadAdminGroupMembership(),
+    ]);
+    if (candidateResult.ok) governanceCandidates = candidateResult.candidates;
+    governanceCandidatesError = !candidateResult.ok;
+    membership = membershipResult;
+  }
+
+  await Promise.all([loadCreateGroups(), loadGovernanceCandidatesAndMembership()]);
+
   const titleInput = el('input', { type: 'text', class: 'input', name: 'title', maxlength: 200, placeholder: tr('create.titlePlaceholder'), required: true });
   const descriptionInput = el('textarea', { class: 'textarea', name: 'description', maxlength: 20000, placeholder: tr('create.descriptionPlaceholder') });
   const kindSelect = el('select', { class: 'select', name: 'kind' },
@@ -2982,7 +3411,289 @@ function openCreateTaskModal({ kind = 'goal', parentId = null, parentTitle = '',
     el('option', { value: 'high' }, tr('priority.high')),
     el('option', { value: 'low' }, tr('priority.low')),
   );
+  const authSelect = el('select', { class: 'select', name: 'authorizationLevel' },
+    el('option', { value: 'L1' }, tr('create.authL1')),
+    el('option', { value: 'L2' }, tr('create.authL2')),
+    el('option', { value: 'L3' }, tr('create.authL3')),
+  );
+  const groupSelect = el('select', { class: 'select', name: 'responsibleGroupId', id: 'create-group' });
+  function rebuildGroupOptions(selectedId = groupSelect.value || '') {
+    clearNode(groupSelect);
+    groupSelect.appendChild(el('option', { value: '' }, tr('create.noGroup')));
+    for (const group of createGroups) {
+      groupSelect.appendChild(el('option', { value: group.id }, `${group.name || group.id} (${group.groupLevel || 'G1'})`));
+    }
+    groupSelect.value = createGroups.some((group) => group.id === selectedId) ? selectedId : '';
+  }
+  rebuildGroupOptions();
+  const groupStatusContainer = el('div', { class: 'create-group-status' });
   const errorNode = inlineErrorNode();
+  function clearCreateError() {
+    setInlineError(errorNode, '');
+    delete errorNode.dataset.groupError;
+  }
+  function showCreateError(message, { group = false } = {}) {
+    setInlineError(errorNode, message);
+    if (group) errorNode.dataset.groupError = 'true';
+    else delete errorNode.dataset.groupError;
+  }
+  function clearGroupsLoadBlockedError() {
+    if (errorNode.textContent === tr('governance.groupsLoadBlocked')) {
+      clearCreateError();
+    }
+  }
+  function renderGroupState() {
+    clearNode(groupStatusContainer);
+    if (groupsLoadError) {
+      groupStatusContainer.appendChild(el('p', { class: 'form-error', role: 'alert', text: tr('governance.groupsLoadFailed') }));
+      const retryBtn = el('button', { type: 'button', class: 'btn btn-secondary btn-small' }, tr('governance.retryGroups'));
+      retryBtn.addEventListener('click', () => refreshGroupsKeepingDraft());
+      const row = el('div', { class: 'governance-row' }, retryBtn);
+      if (groupsExplicitNoGroup) {
+        row.appendChild(el('span', { class: 'form-hint', text: tr('governance.continueWithoutGroupHint') }));
+      } else {
+        const noGroupBtn = el('button', { type: 'button', class: 'btn btn-secondary btn-small' }, tr('governance.continueWithoutGroup'));
+        noGroupBtn.addEventListener('click', () => {
+          groupSelect.value = '';
+          groupsExplicitNoGroup = true;
+          clearGroupsLoadBlockedError();
+          renderGroupState();
+        });
+        row.appendChild(noGroupBtn);
+      }
+      groupStatusContainer.appendChild(row);
+      return;
+    }
+    const groupId = groupSelect.value;
+    if (!groupId) {
+      if (authSelect.value !== 'L1') {
+        groupStatusContainer.appendChild(el('p', { class: 'form-hint', text: tr('create.groupNoGroupHint') }));
+      }
+      return;
+    }
+    const group = createGroups.find((item) => item.id === groupId);
+    if (!group) return;
+    if (isAdminActor) {
+      const settingsBtn = el('button', {
+        type: 'button',
+        class: 'btn btn-secondary btn-small',
+        id: 'create-group-settings-btn',
+      }, tr('governance.openSettings', { name: group.name || group.id }));
+      settingsBtn.addEventListener('click', () => openGroupSettingsFromCreate());
+      groupStatusContainer.append(
+        el('div', { class: 'governance-row' }, settingsBtn),
+        el('p', { class: 'form-hint', text: tr('create.groupSettingsHint') }),
+      );
+    } else {
+      groupStatusContainer.appendChild(el('p', { class: 'form-hint', text: tr('create.groupSettingsAdminOnly') }));
+    }
+    const taskLevel = authSelect.value;
+    const issue = groupQualificationIssue(group, taskLevel);
+    groupStatusContainer.appendChild(el('p', {
+      id: 'create-group-qualification',
+      class: `form-hint group-qualification${issue ? ' is-blocked' : ' is-ready'}`,
+      text: issue
+        ? groupQualificationIssueText(group, taskLevel)
+        : tr('create.groupQualified', { name: group.name || group.id, level: group.groupLevel || 'G1', taskLevel }),
+    }));
+  }
+  async function refreshGroupsKeepingDraft() {
+    const selected = groupSelect.value;
+    const loaded = await loadCreateGroups();
+    if (loaded) clearGroupsLoadBlockedError();
+    else toast(tr('governance.groupsLoadFailed'), 'error');
+    rebuildGroupOptions(selected);
+    renderGroupState();
+    return loaded;
+  }
+
+  let createModalTitleText = '';
+  let settingsReturning = false;
+
+  async function openGroupSettingsFromCreate() {
+    const requestedId = groupSelect.value;
+    if (!requestedId) return;
+    const focusBeforeSettings = document.activeElement;
+    const outerLastFocused = lastFocusedElement;
+    const settingsGroupId = requestedId;
+    let settingsDataError = null;
+
+    async function reloadSettingsData() {
+      const selected = groupSelect.value;
+      const [groupResult, candidateResult, membershipResult] = await Promise.all([
+        api('GET', '/api/groups')
+          .then((data) => ({ ok: true, groups: (data.groups || []).map((group) => ({
+            id: group.id, name: group.name, groupLevel: group.groupLevel, frozen: Boolean(group.frozen),
+            freezeReason: group.freezeReason ?? null, memberCount: group.memberCount,
+            representatives: group.representatives || [],
+            effectiveHumanRepresentativeCount: group.effectiveHumanRepresentativeCount,
+          })) }))
+          .catch(() => ({ ok: false, groups: null })),
+        isAdminActor
+          ? Promise.all([api('GET', '/api/members'), api('GET', '/api/agents')])
+              .then(([memberData, agentData]) => ({
+                ok: true,
+                candidates: [
+                  ...(memberData.members || [])
+                    .filter((member) => member.status === 'active')
+                    .map((member) => ({ kind: 'human', subjectId: member.id, name: member.username, role: member.role })),
+                  ...(agentData.agents || []).map((agent) => ({ kind: 'agent', subjectId: agent.id, name: agent.name })),
+                ],
+              }))
+              .catch(() => ({ ok: false, candidates: null }))
+          : Promise.resolve({ ok: true, candidates: null }),
+        isAdminActor ? loadAdminGroupMembership() : Promise.resolve(membership),
+      ]);
+      if (groupResult.ok) {
+        createGroups = groupResult.groups;
+        groupsLoadError = null;
+        settingsDataError = null;
+      } else {
+        settingsDataError = tr('governance.settingsLoadFailed');
+      }
+      if (candidateResult.ok && candidateResult.candidates) {
+        governanceCandidates = candidateResult.candidates;
+        governanceCandidatesError = false;
+      } else if (!candidateResult.ok) {
+        governanceCandidatesError = true;
+      }
+      if (membershipResult) membership = membershipResult;
+      rebuildGroupOptions(selected);
+    }
+
+    await reloadSettingsData();
+
+    const settingsError = inlineErrorNode();
+    const settingsContent = el('div', { class: 'group-settings-content' });
+    const settingsBody = el('div', { class: 'group-settings' }, settingsError, settingsContent);
+
+    async function returnToPublish() {
+      if (settingsReturning) return;
+      settingsReturning = true;
+      try {
+        const selected = groupSelect.value;
+        openModal({ title: createModalTitleText, body: form, className: '', kind: 'create-task' });
+        lastFocusedElement = outerLastFocused;
+        if (focusBeforeSettings && typeof focusBeforeSettings.focus === 'function') {
+          try {
+            focusBeforeSettings.focus({ preventScroll: true });
+          } catch {
+            focusBeforeSettings.focus();
+          }
+        }
+        const loaded = await loadCreateGroups();
+        if (!loaded) toast(tr('governance.groupsLoadFailed'), 'error');
+        rebuildGroupOptions(selected);
+        renderGroupState();
+        // Group-related submit errors are stale after settings/refreshed
+        // qualification; unrelated field errors stay intact.
+        if (errorNode.dataset.groupError === 'true') clearCreateError();
+      } finally {
+        settingsReturning = false;
+      }
+    }
+
+    async function onSettingsChanged(updatedGroup) {
+      if (updatedGroup && updatedGroup.id) {
+        const existing = createGroups.find((group) => group.id === updatedGroup.id);
+        createGroups = createGroups.map((group) => (
+          group.id === updatedGroup.id ? { ...group, ...updatedGroup } : group
+        ));
+        if (!existing) createGroups.push(updatedGroup);
+        settingsDataError = null;
+      } else {
+        await reloadSettingsData();
+      }
+      renderSettings();
+    }
+
+    const runSettingsGov = async (button, fn, successMessage) => {
+      setInlineError(settingsError, '');
+      await withBusy(button, async () => {
+        try {
+          await fn();
+          if (successMessage) toast(successMessage, 'success');
+        } catch (error) {
+          setInlineError(settingsError, error.message);
+          toast(error.message, 'error');
+        }
+      });
+    };
+
+    function renderSettings() {
+      clearNode(settingsContent);
+      const currentGroup = createGroups.find((group) => group.id === settingsGroupId);
+      if (!currentGroup) {
+        settingsContent.appendChild(el('p', { class: 'form-error', role: 'alert', text: tr('governance.settingsGroupMissing') }));
+        const backRow = el('div', { class: 'form-actions' },
+          el('button', { type: 'button', class: 'btn btn-secondary', on: { click: () => returnToPublish() } }, tr('governance.settingsCancel')),
+        );
+        settingsContent.appendChild(backRow);
+        return;
+      }
+      settingsContent.append(
+        el('p', { class: 'form-hint', text: tr('governance.settingsSubtitle') }),
+        el('div', { class: 'level-guide', role: 'note', 'aria-label': tr('levels.title') },
+          el('strong', { text: tr('levels.title') }),
+          el('p', { class: 'form-hint', text: tr('levels.priorityNote') }),
+        ),
+      );
+      if (settingsDataError || governanceCandidatesError) {
+        const retrySettingsBtn = el('button', { type: 'button', class: 'btn btn-secondary btn-small' }, tr('governance.retrySettings'));
+        retrySettingsBtn.addEventListener('click', (event) => withBusy(event.currentTarget, async () => {
+          await reloadSettingsData();
+          const failure = settingsDataError || (governanceCandidatesError ? tr('governance.detailCandidatesLoadFailed') : null);
+          if (failure) {
+            setInlineError(settingsError, failure);
+            toast(failure, 'error');
+          }
+          renderSettings();
+        }));
+        settingsContent.append(
+          el('div', { class: 'governance-row' },
+            el('p', {
+              class: 'form-error',
+              role: 'alert',
+              text: settingsDataError || tr('governance.detailCandidatesLoadFailed'),
+            }),
+            retrySettingsBtn,
+          ),
+        );
+      }
+      settingsContent.appendChild(el('p', { class: 'form-hint', text: tr('governance.settingsBackHint') }));
+      const controls = el('div', { class: 'group-settings-controls' });
+      appendGroupGovernanceControls(controls, {
+        group: currentGroup,
+        groupId: settingsGroupId,
+        candidates: governanceCandidates,
+        candidatesLoadFailed: governanceCandidatesError,
+        membership,
+        runGov: runSettingsGov,
+        onChanged: onSettingsChanged,
+      });
+      settingsContent.append(
+        controls,
+        el('div', { class: 'form-actions group-settings-actions' },
+          el('button', { type: 'button', class: 'btn btn-secondary', on: { click: () => returnToPublish() } }, tr('governance.settingsCancel')),
+          el('button', { type: 'button', class: 'btn btn-primary', on: { click: () => returnToPublish() } }, tr('governance.settingsDone')),
+        ),
+      );
+    }
+
+    const initialGroup = createGroups.find((group) => group.id === settingsGroupId) || { name: settingsGroupId };
+    openModal({
+      title: tr('governance.settingsTitle', { name: initialGroup.name || initialGroup.id }),
+      body: settingsBody,
+      className: 'modal-drawer',
+      kind: 'group-settings',
+      entityId: settingsGroupId,
+    });
+    state.modal.beforeClose = () => {
+      void returnToPublish();
+      return false;
+    };
+    renderSettings();
+  }
 
   const parentField = fixedParent
     ? el('div', { class: 'form-row' },
@@ -2999,6 +3710,11 @@ function openCreateTaskModal({ kind = 'goal', parentId = null, parentTitle = '',
     const isGoal = kindSelect.value === 'goal';
     parentField.hidden = isGoal;
     if (isGoal) parentSelect.value = '';
+    createModalTitleText = tr(isGoal ? 'create.titleGoal' : 'create.titleTask');
+    const modalTitle = document.getElementById('modal-title');
+    if (modalTitle && state.modal?.kind === 'create-task') modalTitle.textContent = createModalTitleText;
+    const submitBtn = document.getElementById('create-task-submit');
+    if (submitBtn) submitBtn.textContent = tr(isGoal ? 'create.submitGoal' : 'create.submitTask');
   }
   if (!fixedParent) kindSelect.addEventListener('change', syncKindVisibility);
   syncKindVisibility();
@@ -3007,10 +3723,54 @@ function openCreateTaskModal({ kind = 'goal', parentId = null, parentTitle = '',
   kindSelect.id = 'create-kind';
   parentSelect.id = 'create-parent-select';
   prioritySelect.id = 'create-priority';
+  authSelect.id = 'create-auth';
   descriptionInput.id = 'create-description';
   const priorityField = el('div', { class: 'form-row' },
     el('label', { class: 'field-label', for: 'create-priority', text: tr('create.priorityLabel') }),
     prioritySelect,
+  );
+  const authField = el('div', { class: 'form-row' },
+    el('label', { class: 'field-label', for: 'create-auth', text: tr('create.authLabel') }),
+    authSelect,
+  );
+  const groupField = el('div', { class: 'form-row' },
+    el('label', { class: 'field-label', for: 'create-group', text: tr('create.groupLabel') }),
+    groupSelect,
+  );
+  const levelGuide = renderGroupLevelGuide();
+  levelGuide.id = 'create-level-guide';
+  function syncLevelGuideVisibility() {
+    const needsLevelExplanation = authSelect.value !== 'L1' || Boolean(groupSelect.value);
+    levelGuide.hidden = !needsLevelExplanation;
+  }
+  groupSelect.addEventListener('change', () => {
+    groupsExplicitNoGroup = groupSelect.value === '';
+    renderGroupState();
+    syncLevelGuideVisibility();
+  });
+  authSelect.addEventListener('change', () => {
+    renderGroupState();
+    syncLevelGuideVisibility();
+  });
+  syncLevelGuideVisibility();
+  const kindField = el('div', { class: 'form-row' },
+    el('label', { class: 'field-label', for: 'create-kind', text: tr('create.kindLabel') }),
+    kindSelect,
+  );
+  const moreOptions = el('details', { class: 'details-panel create-more-options' },
+    el('summary', { text: tr('create.moreOptions') }),
+    el('div', { class: 'details-panel-body' },
+      el('div', { class: 'form-grid' },
+        fixedParent ? null : kindField,
+        fixedParent ? null : parentField,
+        priorityField,
+        authField,
+      ),
+      el('p', { class: 'form-hint' }, tr('create.hint')),
+      el('p', { class: 'form-hint' }, tr('create.authHint')),
+      el('p', { class: 'form-hint' }, tr('create.groupHint')),
+      levelGuide,
+    ),
   );
   const form = el('form', { class: 'create-task-form', autocomplete: 'off' },
     el('div', { class: 'form-grid' },
@@ -3018,37 +3778,52 @@ function openCreateTaskModal({ kind = 'goal', parentId = null, parentTitle = '',
         el('label', { class: 'field-label', for: 'create-title', text: tr('create.titleLabel') }),
         titleInput,
       ),
+      el('div', { class: 'form-row span-2' },
+        el('label', { class: 'field-label', for: 'create-description', text: tr('create.descriptionLabel') }),
+        descriptionInput,
+      ),
       fixedParent
         ? el('div', { class: 'form-row' },
             el('span', { class: 'field-label', text: tr('create.subtaskOf') }),
             el('div', { class: 'form-hint' }, parentTitle || parentId),
           )
-        : el('div', { class: 'form-row' },
-            el('label', { class: 'field-label', for: 'create-kind', text: tr('create.kindLabel') }),
-            kindSelect,
-          ),
-      !fixedParent ? parentField : null,
-      priorityField,
-      el('div', { class: 'form-row span-2' },
-        el('label', { class: 'field-label', for: 'create-description', text: tr('create.descriptionLabel') }),
-        descriptionInput,
-      ),
+        : null,
+      groupField,
     ),
-    el('p', { class: 'form-hint' }, tr('create.hint')),
+    moreOptions,
+    groupStatusContainer,
     errorNode,
     el('div', { class: 'form-actions' },
       el('button', { type: 'button', class: 'btn btn-secondary', on: { click: closeModal } }, tr('common.cancel')),
       el('button', { type: 'submit', class: 'btn btn-primary', id: 'create-task-submit' }, fixedParent ? tr('create.submitSubtask') : tr(kind === 'goal' ? 'create.submitGoal' : 'create.submitTask')),
     ),
   );
+  createModalTitleText = fixedParent ? tr('create.titleSubtask') : tr(kindSelect.value === 'goal' ? 'create.titleGoal' : 'create.titleTask');
+
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    setInlineError(errorNode, '');
+    clearCreateError();
     const title = titleInput.value.trim();
     if (!title) {
-      setInlineError(errorNode, tr('create.titleRequired'));
+      showCreateError(tr('create.titleRequired'));
       titleInput.focus();
       return;
+    }
+    if (groupsLoadError && !groupsExplicitNoGroup) {
+      showCreateError(tr('governance.groupsLoadBlocked'), { group: true });
+      toast(tr('governance.groupsLoadBlocked'), 'error');
+      return;
+    }
+    const chosenGroupId = groupSelect.value;
+    if (chosenGroupId && !groupsLoadError) {
+      const chosenGroup = createGroups.find((group) => group.id === chosenGroupId);
+      if (chosenGroup) {
+        const issue = groupQualificationIssue(chosenGroup, authSelect.value);
+        if (issue) {
+          showCreateError(groupQualificationIssueText(chosenGroup, authSelect.value), { group: true });
+          return;
+        }
+      }
     }
     const chosenKind = fixedParent ? 'task' : kindSelect.value;
     const chosenParent = fixedParent ? parentId : (chosenKind === 'goal' ? null : (parentSelect.value || null));
@@ -3057,8 +3832,10 @@ function openCreateTaskModal({ kind = 'goal', parentId = null, parentTitle = '',
       title,
       description: descriptionInput.value.trim(),
       priority: prioritySelect.value,
+      authorizationLevel: authSelect.value,
     };
     if (chosenParent) body.parentId = chosenParent;
+    if (chosenGroupId) body.responsibleGroupId = chosenGroupId;
     const submitBtn = document.getElementById('create-task-submit');
     await withBusy(submitBtn, async () => {
       try {
@@ -3068,21 +3845,371 @@ function openCreateTaskModal({ kind = 'goal', parentId = null, parentTitle = '',
         await loadTasks({ silent: true });
         if (typeof onCreated === 'function') await onCreated(data.task);
       } catch (error) {
-        setInlineError(errorNode, error.message);
+        const message = groupCreateErrorText(error);
+        const isGroupError = ['group_frozen', 'group_level_insufficient', 'group_requires_human_representative'].includes(error.code);
+        showCreateError(message, { group: isGroupError });
+        if (isGroupError) {
+          const selected = groupSelect.value;
+          const loaded = await loadCreateGroups();
+          rebuildGroupOptions(selected);
+          renderGroupState();
+          if (!loaded) showCreateError(tr('governance.groupsLoadFailed'), { group: true });
+          else showCreateError(message, { group: true });
+        }
       }
     });
   });
 
-  const modalTitle = fixedParent ? tr('create.titleSubtask') : tr(kind === 'goal' ? 'create.titleGoal' : 'create.titleTask');
-  openModal({ title: modalTitle, body: form, kind: 'create-task' });
+  renderGroupState();
+  openModal({ title: createModalTitleText, body: form, kind: 'create-task' });
 }
-
 // ---------------------------------------------------------------------------
 // Task detail modal
 // ---------------------------------------------------------------------------
 
-async function openTaskDetail(taskId, { refreshOnly = false } = {}) {
+function groupCapacityRank(level) {
+  return { G1: 1, G2: 2, G3: 3 }[level] || 1;
+}
+
+function taskLevelRank(level) {
+  return { L1: 1, L2: 2, L3: 3 }[level] || 1;
+}
+
+function freezeReasonLabel(reason) {
+  if (!reason) return tr('detail.none');
+  const key = `freeze.${reason}`;
+  const translated = tr(key);
+  return translated === key ? reason : translated;
+}
+
+function executionStateFor(task) {
+  // Server-computed authoritative classification. The fallback only covers
+  // synthetic/legacy payloads and never infers a lost lease from status,
+  // empty assignee, or progress.
+  if (task?.executionState) return task.executionState;
+  if (task?.status === 'done' || task?.status === 'cancelled') return 'terminal';
+  if (task?.frozenAt) return 'frozen';
+  if (task?.executor) return 'human';
+  if (task?.leaseActive && task?.assignee) return 'agent';
+  return 'unclaimed';
+}
+
+function executionStateLabel(executionState) {
+  const known = ['unclaimed', 'agent', 'awaiting_takeover', 'human', 'frozen', 'terminal'];
+  return tr(`execution.${known.includes(executionState) ? executionState : 'unclaimed'}`);
+}
+
+function interruptionReasonText(task) {
+  const interruption = task?.executionInterruption || {};
+  const reason = interruption.reason;
+  const agentName = interruption.previousAgentName;
+  const humanName = interruption.previousHumanName;
+  if (reason === 'expired') {
+    return agentName
+      ? tr('detail.interruptionExpired', { name: agentName })
+      : tr('detail.interruptionExpiredUnknown');
+  }
+  if (reason === 'frozen') {
+    return humanName
+      ? tr('detail.interruptionFrozen', { name: humanName })
+      : (agentName ? tr('detail.interruptionFrozenAgent', { name: agentName }) : tr('detail.interruptionFrozenUnknown'));
+  }
+  if (reason === 'executor_invalidated') {
+    return humanName
+      ? tr('detail.interruptionExecutorInvalidated', { name: humanName })
+      : tr('detail.interruptionExecutorInvalidatedUnknown');
+  }
+  if (reason === 'migrated_freeze') return tr('detail.interruptionMigrated');
+  return tr('detail.interruptionGeneric');
+}
+
+function taskResponsibleGroupLabel(task) {
+  return task?.responsibleGroup?.name || task?.responsibleGroupId || tr('detail.noGroupShort');
+}
+
+function stopTaskDetailWatch() {
+  const detail = state.taskDetail;
+  if (!detail) return;
+  if (detail.leaseTimer) {
+    clearTimeout(detail.leaseTimer);
+    detail.leaseTimer = null;
+  }
+  detail.requestSeq = (Number(detail.requestSeq) || 0) + 1;
+  detail.taskId = null;
+  detail.refreshing = false;
+  detail.pendingRefresh = false;
+  detail.pendingForceGovernance = false;
+  detail.taskSignature = null;
+  detail.renderedSignature = null;
+  detail.lastData = null;
+  detail.drafts = {};
+  detail.draftOwner = null;
+}
+
+function taskDetailSignature(task) {
+  try {
+    return JSON.stringify(task);
+  } catch {
+    return String(task?.updatedAt || '');
+  }
+}
+
+function governanceSignature() {
+  return JSON.stringify([
+    state.adminGroups,
+    state.adminGovernanceCandidates,
+    state.adminGovernanceErrors,
+    state.adminGroupMembership,
+  ]);
+}
+
+function draftControlValue(node) {
+  if (!node) return '';
+  if (node.type === 'checkbox') return node.checked ? 'true' : 'false';
+  return node.value === undefined || node.value === null ? '' : String(node.value);
+}
+
+function isDraftControlDirty(node) {
+  if (!node) return false;
+  const base = node.dataset?.draftBase;
+  if (base === undefined) return false;
+  return draftControlValue(node) !== base;
+}
+
+function setDraftBaseline(node, value) {
+  if (node && node.dataset) node.dataset.draftBase = String(value ?? '');
+  return node;
+}
+
+function taskDetailDraftOwner() {
+  const detail = state.taskDetail;
+  const actor = state.actor;
+  const actorId = actor
+    ? (actor.kind === 'admin' ? (actor.userId || 'admin') : (actor.userId || actor.id || actor.name))
+    : '';
+  return [
+    detail?.taskId || '',
+    state.workspaceId || '',
+    state.sessionId || '',
+    state.token || '',
+    actor?.kind || '',
+    actorId,
+  ].join('|');
+}
+
+function ensureTaskDetailDraftOwner(detail = state.taskDetail) {
+  if (!detail) return;
+  const owner = taskDetailDraftOwner();
+  if (detail.draftOwner !== owner) {
+    detail.drafts = {};
+    detail.draftOwner = owner;
+  } else if (!detail.drafts || typeof detail.drafts !== 'object') {
+    detail.drafts = {};
+  }
+}
+
+function captureTaskDetailDraftState(skipKeys = new Set()) {
+  const body = document.getElementById('modal-body');
+  const panel = document.getElementById('modal-panel');
+  const detail = state.taskDetail;
+  if (!body || !detail) return null;
+  const currentOwner = taskDetailDraftOwner();
+  if (detail.draftOwner !== currentOwner) {
+    detail.drafts = {};
+    detail.draftOwner = currentOwner;
+  }
+  if (!detail.drafts || typeof detail.drafts !== 'object') detail.drafts = {};
+  const scrollSnapshot = {
+    focusKey: null,
+    selectionStart: null,
+    selectionEnd: null,
+    bodyScrollTop: body.scrollTop || 0,
+    panelScrollTop: panel ? panel.scrollTop || 0 : 0,
+  };
+  // Controls rendered for another task/identity must never leak their values
+  // into this modal session's drafts.
+  if (body.dataset?.draftOwner && body.dataset.draftOwner !== currentOwner) {
+    return scrollSnapshot;
+  }
+  const drafts = detail.drafts;
+  for (const node of body.querySelectorAll('[data-draft-key]')) {
+    const key = node.dataset?.draftKey;
+    if (!key || skipKeys.has(key)) continue;
+    if (node.tagName?.toLowerCase() === 'details') {
+      if (node.open) drafts[key] = { open: true };
+      else delete drafts[key];
+      continue;
+    }
+    // Only values the user actually changed are drafts. Untouched fields
+    // must show the new server value after a refresh.
+    if (isDraftControlDirty(node)) {
+      drafts[key] = {
+        value: draftControlValue(node),
+        checked: Boolean(node.checked),
+      };
+    } else {
+      delete drafts[key];
+    }
+  }
+  const active = document.activeElement;
+  if (active && typeof active === 'object') {
+    scrollSnapshot.focusKey = active.dataset?.focusKey || active.dataset?.draftKey || null;
+    if (typeof active.selectionStart === 'number') scrollSnapshot.selectionStart = active.selectionStart;
+    if (typeof active.selectionEnd === 'number') scrollSnapshot.selectionEnd = active.selectionEnd;
+  }
+  return scrollSnapshot;
+}
+
+function findDetailDraftControl(body, key) {
+  return body.querySelector(`[data-focus-key="${key}"]`) || body.querySelector(`[data-draft-key="${key}"]`);
+}
+
+function restoreTaskDetailDraftState(snapshot) {
+  const body = document.getElementById('modal-body');
+  const panel = document.getElementById('modal-panel');
+  const detail = state.taskDetail;
+  if (!body || !detail) return;
+  ensureTaskDetailDraftOwner(detail);
+  const drafts = detail.drafts || {};
+  for (const [key, saved] of Object.entries(drafts)) {
+    const node = body.querySelector(`[data-draft-key="${key}"]`);
+    // Controls can be temporarily absent (freeze, lost permission, review
+    // lock); keep their drafts for the same task/modal session and restore
+    // them when the control comes back.
+    if (!node) continue;
+    if (saved.open !== undefined && node.tagName?.toLowerCase() === 'details') {
+      node.open = saved.open;
+      continue;
+    }
+    if (saved.value === undefined) continue;
+    if (node.tagName?.toLowerCase() === 'select') {
+      const hasOption = [...node.querySelectorAll('option')].some((option) => (option.value || option.getAttribute?.('value')) === saved.value);
+      if (hasOption) node.value = saved.value;
+    } else if (node.type === 'checkbox') {
+      node.checked = Boolean(saved.checked);
+    } else {
+      node.value = saved.value;
+    }
+    if (!isDraftControlDirty(node)) delete drafts[key];
+  }
+  if (!snapshot) return;
+  if (snapshot.focusKey) {
+    const target = findDetailDraftControl(body, snapshot.focusKey);
+    if (target && typeof target.focus === 'function') {
+      try {
+        target.focus({ preventScroll: true });
+      } catch {
+        target.focus();
+      }
+      if (typeof target.setSelectionRange === 'function' && snapshot.selectionStart !== null) {
+        try {
+          target.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd ?? snapshot.selectionStart);
+        } catch {
+          // Some input types do not support selection ranges.
+        }
+      }
+    }
+  }
+  body.scrollTop = snapshot.bodyScrollTop;
+  if (panel) panel.scrollTop = snapshot.panelScrollTop;
+}
+
+function captureTaskDetailSession(taskId) {
+  const detail = state.taskDetail;
+  return {
+    taskId,
+    detail,
+    owner: detail?.draftOwner ?? null,
+    drafts: detail?.drafts ?? null,
+    modalOpen: modalIs('task', taskId),
+  };
+}
+
+function isTaskDetailSessionCurrent(session) {
+  if (!session || !session.modalOpen) return false;
+  const detail = state.taskDetail;
+  return Boolean(detail)
+    && detail === session.detail
+    && detail.taskId === session.taskId
+    && detail.draftOwner === session.owner
+    && detail.drafts === session.drafts
+    && taskDetailDraftOwner() === session.owner
+    && modalIs('task', session.taskId);
+}
+
+// Write-confirmed progress settlement: clear/update the submitted fields
+// immediately instead of tying cleanup to whichever detail GET settles last.
+function settleSubmittedProgressDrafts(session, submission) {
+  if (!isTaskDetailSessionCurrent(session)) return;
+  const detail = state.taskDetail;
+  const drafts = detail.drafts;
+  const body = document.getElementById('modal-body');
+  const noteNode = body ? body.querySelector('[data-draft-key="detail-progress-note"]') : null;
+  if (noteNode) {
+    if (draftControlValue(noteNode) === submission.note) {
+      noteNode.value = '';
+      setDraftBaseline(noteNode, noteNode.value);
+      delete drafts['detail-progress-note'];
+    } else if (isDraftControlDirty(noteNode)) {
+      drafts['detail-progress-note'] = { value: draftControlValue(noteNode), checked: false };
+    } else {
+      delete drafts['detail-progress-note'];
+    }
+  } else {
+    const cached = drafts['detail-progress-note'];
+    if (cached && cached.value === submission.note) delete drafts['detail-progress-note'];
+  }
+
+  const percentNode = body ? body.querySelector('[data-draft-key="detail-progress-percent"]') : null;
+  const hasSubmittedProgress = submission.submittedProgress !== null && submission.submittedProgress !== undefined;
+  if (percentNode) {
+    if (hasSubmittedProgress) setDraftBaseline(percentNode, submission.submittedProgress);
+    if (isDraftControlDirty(percentNode)) {
+      drafts['detail-progress-percent'] = { value: draftControlValue(percentNode), checked: false };
+    } else {
+      delete drafts['detail-progress-percent'];
+    }
+  } else {
+    const cached = drafts['detail-progress-percent'];
+    if (hasSubmittedProgress && cached && cached.value === submission.percentRaw) {
+      delete drafts['detail-progress-percent'];
+    }
+  }
+}
+
+function updateBoardTaskFromDetail(task) {
+  if (!Array.isArray(state.tasks) || state.tasks.length === 0) return;
+  const index = state.tasks.findIndex((item) => item.id === task.id);
+  if (index < 0) return;
+  const { children, dependencies, blockers, progressLog, messages, permissions, executionInterruption, ...summary } = task;
+  state.tasks[index] = { ...state.tasks[index], ...summary };
+  renderBoard();
+}
+
+function scheduleTaskDetailLeaseCheck(task) {
+  const detail = state.taskDetail;
+  if (!detail) return;
+  if (detail.leaseTimer) {
+    clearTimeout(detail.leaseTimer);
+    detail.leaseTimer = null;
+  }
+  if (!task || detail.taskId !== task.id || !task.leaseActive || !task.leaseExpiresAt) return;
+  const expiresAt = Date.parse(task.leaseExpiresAt);
+  if (!Number.isFinite(expiresAt)) return;
+  const remaining = expiresAt - Date.now();
+  // Past-expiry-but-still-active responses can happen with clock skew; fall
+  // back to the normal poll cadence instead of retrying in a tight loop.
+  const delay = remaining > 0 ? Math.max(1500, remaining + 750) : REFRESH_INTERVAL_MS;
+  detail.leaseTimer = setTimeout(() => {
+    detail.leaseTimer = null;
+    return refreshOpenTaskDetail();
+  }, delay);
+}
+
+async function openTaskDetail(taskId, { refreshOnly = false, forceGovernance = false, auto = false, clearDraftKeys = [], expectedSession = null } = {}) {
   if (!refreshOnly) {
+    stopTaskDetailWatch();
+    state.taskDetail.taskId = taskId;
     openModal({
       title: tr('task.open'),
       body: el('p', { class: 'form-hint', text: tr('common.loadingTask') }),
@@ -3091,23 +4218,173 @@ async function openTaskDetail(taskId, { refreshOnly = false } = {}) {
       entityId: taskId,
     });
   }
+  const detail = state.taskDetail;
+  if (detail.taskId !== taskId) return false;
+  const previousDraftOwner = detail.draftOwner;
+  ensureTaskDetailDraftOwner(detail);
+  const identityChanged = previousDraftOwner !== null && previousDraftOwner !== detail.draftOwner;
+  const seq = ++detail.requestSeq;
+  const token = state.token;
+  const sessionId = state.sessionId;
+  const workspaceId = state.workspaceId;
+  const stillCurrent = () => seq === detail.requestSeq
+    && detail.taskId === taskId
+    && token === state.token
+    && sessionId === state.sessionId
+    && workspaceId === state.workspaceId
+    && modalIs('task', taskId)
+    && (!expectedSession || isTaskDetailSessionCurrent(expectedSession));
   try {
     const data = await api('GET', `/api/tasks/${encodeURIComponent(taskId)}`);
-    if (!modalIs('task', taskId)) return;
-    renderTaskDetail(data.task);
+    if (!stillCurrent()) return false;
+    const taskSignature = taskDetailSignature(data.task);
+    const taskChanged = !refreshOnly || taskSignature !== detail.taskSignature;
+    const needsGovernance = forceGovernance || !refreshOnly || taskChanged;
+    if (needsGovernance) {
+      if (state.actor?.kind === 'admin' && (data.task.responsibleGroup || data.task.frozenAt)) {
+        await loadTaskDetailGovernance();
+      } else {
+        resetAdminGovernance();
+      }
+      if (!stillCurrent()) return false;
+    }
+    const signature = `${taskSignature}|${governanceSignature()}`;
+    const shouldRender = !refreshOnly || forceGovernance || identityChanged || signature !== detail.renderedSignature;
+    detail.taskSignature = taskSignature;
+    detail.lastData = data.task;
+    if (shouldRender) {
+      ensureTaskDetailDraftOwner(detail);
+      const skipKeys = new Set(clearDraftKeys || []);
+      for (const key of skipKeys) delete detail.drafts[key];
+      const snapshot = refreshOnly ? captureTaskDetailDraftState(skipKeys) : null;
+      renderTaskDetail(
+        data.task,
+        state.adminGroups,
+        state.adminGovernanceCandidates,
+        state.adminGovernanceErrors,
+        state.adminGroupMembership,
+      );
+      detail.renderedSignature = signature;
+      if (refreshOnly) restoreTaskDetailDraftState(snapshot);
+      updateBoardTaskFromDetail(data.task);
+    }
+    scheduleTaskDetailLeaseCheck(data.task);
+    return shouldRender;
   } catch (error) {
-    if (modalIs('task', taskId)) closeModal();
-    toast(error.message, 'error');
+    if (!stillCurrent()) return false;
+    if (!auto) {
+      if (modalIs('task', taskId)) closeModal();
+      toast(error.message, 'error');
+    }
+    return false;
   }
 }
 
-async function refreshTaskAfterMutation(taskId) {
-  const refreshOffclock = state.actor?.kind === 'admin' ? loadOffclock({ silent: true }) : Promise.resolve();
-  await Promise.all([loadTasks({ silent: true }), refreshOffclock]);
-  if (modalIs('task', taskId)) await openTaskDetail(taskId, { refreshOnly: true });
+async function refreshOpenTaskDetail({ forceGovernance = false } = {}) {
+  const detail = state.taskDetail;
+  const modal = state.modal;
+  if (!modal || modal.kind !== 'task' || !modal.entityId) return false;
+  const taskId = modal.entityId;
+  if (detail.taskId !== taskId) return false;
+  if (pendingActions > 0) {
+    if (!detail.leaseTimer && detail.lastData?.leaseActive) {
+      detail.leaseTimer = setTimeout(() => {
+        detail.leaseTimer = null;
+        return refreshOpenTaskDetail({ forceGovernance });
+      }, 3000);
+    }
+    return false;
+  }
+  if (detail.refreshing) {
+    detail.pendingRefresh = true;
+    detail.pendingForceGovernance = detail.pendingForceGovernance || forceGovernance;
+    return false;
+  }
+  detail.refreshing = true;
+  let applied = false;
+  try {
+    applied = await openTaskDetail(taskId, { refreshOnly: true, forceGovernance, auto: true });
+  } finally {
+    detail.refreshing = false;
+    if (detail.pendingRefresh && modalIs('task', taskId) && detail.taskId === taskId) {
+      const nextForce = Boolean(detail.pendingForceGovernance);
+      detail.pendingRefresh = false;
+      detail.pendingForceGovernance = false;
+      void refreshOpenTaskDetail({ forceGovernance: nextForce });
+    } else {
+      detail.pendingRefresh = false;
+      detail.pendingForceGovernance = false;
+    }
+  }
+  return applied;
 }
 
-function renderTaskDetail(task) {
+function resetAdminGovernance() {
+  state.adminGroups = [];
+  state.adminGovernanceCandidates = [];
+  state.adminGovernanceErrors = { groups: false, candidates: false };
+  state.adminGroupMembership = { loaded: false, groupIds: [] };
+}
+
+async function loadAdminGroupMembership() {
+  try {
+    const data = await api('GET', '/api/chat/conversations');
+    const groupIds = (data.conversations || [])
+      .filter((conversation) => conversation.kind === 'group')
+      .map((conversation) => conversation.id);
+    return { loaded: true, groupIds };
+  } catch {
+    return { loaded: false, groupIds: [] };
+  }
+}
+
+async function loadTaskDetailGovernance() {
+  // Load the group list independently from member/agent candidates so a
+  // single failing endpoint never hides data that did arrive. Errors are
+  // tracked separately from genuinely empty lists.
+  const [groupResult, candidateResult, membershipResult] = await Promise.all([
+    api('GET', '/api/groups')
+      .then((data) => ({ ok: true, groups: data.groups || [] }))
+      .catch(() => ({ ok: false, groups: [] })),
+    Promise.all([api('GET', '/api/members'), api('GET', '/api/agents')])
+      .then(([memberData, agentData]) => ({
+        ok: true,
+        candidates: [
+          ...(memberData.members || [])
+            .filter((member) => member.status === 'active')
+            .map((member) => ({ kind: 'human', subjectId: member.id, name: member.username, role: member.role })),
+          ...(agentData.agents || [])
+            .map((agent) => ({ kind: 'agent', subjectId: agent.id, name: agent.name })),
+        ],
+      }))
+      .catch(() => ({ ok: false, candidates: [] })),
+    loadAdminGroupMembership(),
+  ]);
+  state.adminGroups = groupResult.groups;
+  state.adminGovernanceCandidates = candidateResult.candidates;
+  state.adminGovernanceErrors = { groups: !groupResult.ok, candidates: !candidateResult.ok };
+  state.adminGroupMembership = membershipResult;
+}
+
+async function refreshTaskAfterMutation(taskId, { clearDraftKeys = [], session = null } = {}) {
+  await loadTasks({ silent: true });
+  if (session) {
+    if (!isTaskDetailSessionCurrent(session)) return;
+    await openTaskDetail(taskId, { refreshOnly: true, forceGovernance: true, clearDraftKeys, expectedSession: session });
+    return;
+  }
+  if (modalIs('task', taskId)) {
+    await openTaskDetail(taskId, { refreshOnly: true, forceGovernance: true, clearDraftKeys });
+  }
+}
+
+function renderTaskDetail(
+  task,
+  adminGroups = state.adminGroups || [],
+  candidates = state.adminGovernanceCandidates || [],
+  governanceErrors = state.adminGovernanceErrors || {},
+  groupMembership = state.adminGroupMembership || { loaded: false, groupIds: [] },
+) {
   if (!modalIs('task', task.id)) return;
   const actor = state.actor;
   const isAdmin = actor.kind === 'admin';
@@ -3117,56 +4394,36 @@ function renderTaskDetail(task) {
     : actor.kind === 'agent' && task.createdBy?.agentId === actor.id;
   // Agents cannot edit submitted requirements while a task is in review; an admin
   // can still edit details in review as an explicit exception, or reopen the task.
-  const canEditMeta = isAdmin || (isCreator && task.status !== 'review');
-  const canEditDeps = (isAdmin || isCreator) && ['open', 'in_progress', 'blocked'].includes(task.status);
-  const canAddSubtask = ['open', 'in_progress', 'blocked'].includes(task.status);
+  const frozen = Boolean(task.frozenAt);
+  const canEditMeta = !frozen && (isAdmin || (isCreator && task.status !== 'review'));
+  const canEditDeps = !frozen && (isAdmin || isCreator) && ['open', 'in_progress', 'blocked'].includes(task.status);
+  const canAddSubtask = !frozen && ['open', 'in_progress', 'blocked'].includes(task.status);
   const leaseEntry = state.leaseTokens.get(task.id) || null;
-  const activeLeaseForMe = isAssignee && (task.status === 'in_progress' || task.status === 'blocked') && task.leaseActive;
+  const isL3 = task.authorizationLevel === 'L3';
+  const isHuman = actor.kind === 'admin' || actor.kind === 'member';
+  // Human-decision permissions and available formal transitions are computed
+  // by the server for the current request identity; the browser only renders these flags.
+  const permissions = task.permissions || {};
+  const allowedFormalStatuses = Array.isArray(permissions.allowedFormalStatuses) ? permissions.allowedFormalStatuses : [];
+  // L3 execution reports belong to the current human executor (session
+  // identity only; the bearer admin has no executor userId and never matches).
+  const isHumanExecutor = isL3 && isHuman && Boolean(actor.userId) && Boolean(task.executor?.userId) && task.executor.userId === actor.userId;
+  const activeLeaseForMe = isAssignee && task.leaseActive && (isL3 ? ['open', 'in_progress', 'blocked'].includes(task.status) : (task.status === 'in_progress' || task.status === 'blocked'));
+  // On L3 a formal review keeps the lease: its holder may still release
+  // execution (server canRelease), but gets no submit/blocked/renew actions.
+  const l3ReviewLeaseForMe = isL3 && isAssignee && task.leaseActive && task.status === 'review' && Boolean(leaseEntry);
   const lease = leaseRemaining(task);
   const completed = task.status === 'done' || task.status === 'cancelled';
+
+  const executionState = executionStateFor(task);
 
   document.getElementById('modal-title').textContent = task.title;
   const body = document.getElementById('modal-body');
   clearNode(body);
+  body.dataset.draftOwner = taskDetailDraftOwner();
 
-  // Hero
-  const hero = el('div', { class: 'detail-hero' },
-    el('div', { class: 'detail-badges' },
-      kindBadge(task.kind),
-      statusBadge(task.status),
-      priorityBadge(task.priority),
-      el('span', { class: 'chip mono', title: tr('task.idTitle'), text: shortId(task.id) }),
-    ),
-    task.description
-      ? el('div', { class: 'detail-desc', text: task.description })
-      : el('div', { class: 'form-hint', text: tr('detail.noDescription') }),
-  );
-  body.appendChild(hero);
-
-  // Detail meta grid. Status codes and names stay verbatim; only the fixed
-  // labels around them are translated.
-  const metaGrid = el('div', { class: 'detail-grid' },
-    detailMeta(tr('detail.assignee'), task.assignee ? task.assignee.name : tr('task.unassigned')),
-    detailMeta(tr('detail.createdBy'), task.createdBy.kind === 'admin'
-      ? tr('detail.createdByAdmin', { name: task.createdBy.name })
-      : task.createdBy.kind === 'member'
-        ? tr('detail.createdByMember', { name: task.createdBy.name })
-        : task.createdBy.name),
-    detailMeta(tr('detail.created'), fullTime(task.createdAt)),
-    detailMeta(tr('detail.lastUpdated'), `${relativeTime(task.updatedAt)} · ${fullTime(task.updatedAt)}`),
-    detailMeta(tr('detail.lease'), task.leaseExpiresAt ? `${task.leaseActive ? tr('detail.leaseActive', { time: lease }) : tr('detail.leaseInactive')} · ${tr('detail.leaseGeneration', { generation: task.leaseGeneration })}` : tr('detail.leaseNone')),
-    detailMeta(tr('detail.reviewCompletion'), task.completedAt ? tr('detail.completedBy', { status: statusLabel(task.status), name: task.completedByName || tr('actor.admin'), time: fullTime(task.completedAt) }) : task.submittedAt ? tr('detail.submitted', { time: relativeTime(task.submittedAt) }) : tr('detail.notSubmitted')),
-  );
-  body.appendChild(metaGrid);
-
-  // Actions + lease state
-  const actionsSection = el('div', { class: 'modal-section' });
-  actionsSection.appendChild(el('div', { class: 'section-title' }, tr('detail.actions')));
-  const actionRow = el('div', { class: 'action-row' });
   const detailError = inlineErrorNode();
-  actionsSection.appendChild(detailError);
-
-  async function runAction(button, fn, successMessage) {
+  async function runAction(button, fn, successMessage, options = {}) {
     setInlineError(detailError, '');
     await withBusy(button, async () => {
       try {
@@ -3175,111 +4432,395 @@ function renderTaskDetail(task) {
       } catch (error) {
         setInlineError(detailError, error.message);
         toast(error.message, 'error');
+        // A concurrent takeover/freeze/renewal makes the rendered generation
+        // stale: show the server error, then refresh the authoritative state.
+        if (options.refreshOnStale
+          && ['stale_lease_generation', 'lease_still_active', 'lease_not_lost', 'task_already_taken_over', 'task_frozen', 'group_frozen'].includes(error.code)) {
+          await openTaskDetail(task.id, { refreshOnly: true, forceGovernance: true, auto: true });
+        }
       }
     });
   }
 
-  if (isAdmin) {
-    if (task.status === 'review') {
-      actionRow.append(
-        el('button', {
-          type: 'button',
-          class: 'btn btn-primary',
-          disabled: !task.completionReady,
-          title: task.completionReady ? tr('detail.approveTitle') : tr('detail.approveBlockedTitle'),
-          on: {
-            click: (event) => runAction(event.currentTarget, async () => {
-              await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, { body: { status: 'done', expectedLeaseGeneration: task.leaseGeneration } });
-              await refreshTaskAfterMutation(task.id);
-            }, tr('detail.approvedToast')),
+  // Returning a review task to open always needs a concrete reason: the
+  // form stays in the DOM (hidden) so typed text survives auto-refresh via
+  // the detail draft system, and a failed submit keeps both the form and
+  // the typed reason on screen. Cancel and blank input never call the API.
+  let changesSubmit = null;
+  const changesArea = el('textarea', {
+    id: 'detail-changes-reason-input',
+    class: 'textarea',
+    rows: 3,
+    maxlength: 4000,
+    placeholder: tr('detail.changesReasonPlaceholder'),
+    'aria-label': tr('detail.changesReasonLabel'),
+    dataset: { draftKey: 'detail-changes-reason' },
+  });
+  setDraftBaseline(changesArea, changesArea.value);
+  const changesFormError = inlineErrorNode();
+  const changesForm = el('div', { class: 'changes-form', hidden: true },
+    el('label', { class: 'field-label', text: tr('detail.changesReasonLabel') }),
+    changesArea,
+    el('p', { class: 'form-hint', text: tr('detail.changesNote') }),
+    changesFormError,
+    el('div', { class: 'form-actions' },
+      el('button', {
+        type: 'button',
+        class: 'btn btn-primary btn-small',
+        on: {
+          click: async (event) => {
+            const reason = changesArea.value.trim();
+            if (!reason) {
+              setInlineError(changesFormError, tr('detail.changesReasonRequired'));
+              changesArea.focus();
+              return;
+            }
+            setInlineError(changesFormError, '');
+            await runAction(event.currentTarget, async () => {
+              await changesSubmit(reason);
+            }, tr('detail.reopenedToast'));
           },
-        }, tr('detail.approveDone')),
-        el('button', {
-          type: 'button',
-          class: 'btn btn-secondary',
-          on: {
-            click: (event) => runAction(event.currentTarget, async () => {
-              await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, { body: { status: 'open' } });
-              forgetLease(task.id);
-              await refreshTaskAfterMutation(task.id);
-            }, tr('detail.reopenedToast')),
+        },
+      }, tr('detail.changesConfirm')),
+      el('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-small',
+        on: {
+          click: () => {
+            changesForm.hidden = true;
+            setInlineError(changesFormError, '');
           },
-        }, tr('detail.requestChanges')),
-        el('button', {
-          type: 'button',
-          class: 'btn btn-danger',
-          on: {
-            click: (event) => {
-              if (!window.confirm(tr('detail.cancelConfirm', { title: task.title }))) return;
-              runAction(event.currentTarget, async () => {
-                await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, { body: { status: 'cancelled' } });
-                forgetLease(task.id);
-                await refreshTaskAfterMutation(task.id);
-              }, tr('detail.cancelledToast'));
-            },
+        },
+      }, tr('common.cancel')),
+    ),
+  );
+  function openChangesForm(submit) {
+    changesSubmit = submit;
+    changesForm.hidden = false;
+    setInlineError(changesFormError, '');
+    changesArea.focus();
+  }
+
+  const takeoverButton = () => el('button', {
+    type: 'button',
+    class: 'btn btn-primary',
+    dataset: { focusKey: 'detail-takeover' },
+    on: {
+      click: (event) => {
+        if (!window.confirm(tr('detail.takeoverConfirm', { title: task.title }))) return;
+        return runAction(event.currentTarget, async () => {
+          await api('POST', `/api/tasks/${encodeURIComponent(task.id)}/takeover`, { body: { expectedLeaseGeneration: task.leaseGeneration } });
+          await refreshTaskAfterMutation(task.id);
+        }, tr('detail.takenOverToast'), { refreshOnStale: true });
+      },
+    },
+  }, tr('detail.takeover'));
+
+  const statePair = el('div', { class: 'detail-state-pair', role: 'group', 'aria-label': tr('detail.statusPairLabel') },
+    el('div', { class: 'detail-state-card is-formal' },
+      el('span', { class: 'detail-state-label', text: tr('detail.formalStateLabel') }),
+      statusBadge(task.status),
+    ),
+    el('div', { class: `detail-state-card is-execution execution-${executionState}` },
+      el('span', { class: 'detail-state-label', text: tr('detail.executionStateLabel') }),
+      el('span', { class: `pill execution-pill execution-${executionState}`, text: executionStateLabel(executionState) }),
+    ),
+  );
+
+  const canShowGovernance = isAdmin && Boolean(task.responsibleGroup || frozen);
+  let executionCallout = null;
+  if (executionState === 'frozen') {
+    const frozenChildren = [
+      el('strong', { text: tr('detail.frozenHeadline') }),
+      el('p', {
+        text: tr('detail.frozenPreserved', {
+          reason: freezeReasonLabel(task.freezeReason),
+          progress: task.progress,
+          group: taskResponsibleGroupLabel(task),
+        }),
+      }),
+      el('p', { class: 'form-hint', text: tr('detail.frozenRecoveryHint') }),
+    ];
+    if (canShowGovernance) {
+      frozenChildren.push(el('div', { class: 'execution-callout-actions' }, el('button', {
+        type: 'button',
+        id: 'detail-open-governance',
+        class: 'btn btn-secondary btn-small',
+        on: {
+          click: () => {
+            const gov = document.getElementById('detail-governance-details');
+            if (!gov) return;
+            gov.open = true;
+            if (typeof gov.scrollIntoView === 'function') gov.scrollIntoView();
+            const summary = typeof gov.querySelector === 'function' ? gov.querySelector('summary') : null;
+            if (summary && typeof summary.focus === 'function') summary.focus();
           },
-        }, tr('detail.cancelTask')),
-      );
-    } else if (task.status === 'open') {
-      actionRow.append(
-        el('button', {
-          type: 'button',
-          class: 'btn btn-danger',
-          on: {
-            click: (event) => {
-              if (!window.confirm(tr('detail.cancelConfirm', { title: task.title }))) return;
-              runAction(event.currentTarget, async () => {
-                await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, { body: { status: 'cancelled' } });
-                await refreshTaskAfterMutation(task.id);
-              }, tr('detail.cancelledToast'));
-            },
-          },
-        }, tr('detail.cancelTask')),
-      );
-    } else if (task.status === 'in_progress' || task.status === 'blocked') {
-      actionRow.append(
-        el('button', {
-          type: 'button',
-          class: 'btn btn-secondary',
-          on: {
-            click: (event) => runAction(event.currentTarget, async () => {
-              const next = task.status === 'in_progress' ? 'blocked' : 'in_progress';
-              await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, { body: { status: next } });
-              await refreshTaskAfterMutation(task.id);
-            }, tr(task.status === 'in_progress' ? 'detail.blockedToast' : 'detail.resumedToast')),
-          },
-        }, tr(task.status === 'in_progress' ? 'detail.markBlocked' : 'detail.resume')),
-        el('button', {
-          type: 'button',
-          class: 'btn btn-secondary',
-          on: {
-            click: (event) => runAction(event.currentTarget, async () => {
-              await api('POST', `/api/tasks/${encodeURIComponent(task.id)}/release`, { body: {} });
-              forgetLease(task.id);
-              await refreshTaskAfterMutation(task.id);
-            }, tr('detail.releasedToast')),
-          },
-        }, tr('detail.releaseClaim')),
-        el('button', {
-          type: 'button',
-          class: 'btn btn-danger',
-          on: {
-            click: (event) => {
-              if (!window.confirm(tr('detail.cancelConfirm', { title: task.title }))) return;
-              runAction(event.currentTarget, async () => {
-                await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, { body: { status: 'cancelled' } });
-                forgetLease(task.id);
-                await refreshTaskAfterMutation(task.id);
-              }, tr('detail.cancelledToast'));
-            },
-          },
-        }, tr('detail.cancelTask')),
-      );
+        },
+      }, tr('detail.openGovernance'))));
+    }
+    executionCallout = el('div', { class: 'execution-callout is-frozen', role: 'status', dataset: { executionState } }, frozenChildren);
+  } else if (executionState === 'awaiting_takeover') {
+    const children = [
+      el('strong', { text: tr('detail.takeoverHeadline') }),
+      el('p', { text: interruptionReasonText(task) }),
+      el('p', {
+        text: tr('detail.interruptedPreserved', {
+          progress: task.progress,
+          group: taskResponsibleGroupLabel(task),
+        }),
+      }),
+      el('p', {
+        text: task.responsibleGroupId
+          ? tr('detail.takeoverNeededGroup', { group: taskResponsibleGroupLabel(task) })
+          : tr('detail.takeoverNeededUngrouped'),
+      }),
+    ];
+    if (permissions.canTakeOver) {
+      children.push(el('div', { class: 'execution-callout-actions' }, takeoverButton()));
     } else {
-      actionRow.append(el('p', { class: 'form-hint', text: tr(completed ? 'detail.closedImmutable' : 'detail.noAdminActions') }));
+      children.push(el('p', {
+        class: 'form-hint',
+        text: tr(actor?.kind === 'agent' ? 'detail.takeoverAgentHint' : 'detail.takeoverUnauthorizedHint'),
+      }));
+    }
+    executionCallout = el('div', { class: 'execution-callout is-interrupted', role: 'status', dataset: { executionState } }, children);
+  }
+
+  // Hero
+  const hero = el('div', { class: 'detail-hero' },
+    el('div', { class: 'detail-badges' },
+      kindBadge(task.kind),
+      priorityBadge(task.priority),
+      frozen ? el('span', { class: 'pill pill-warn', text: tr('task.frozen') }) : null,
+      el('span', { class: 'chip mono', title: tr('task.idTitle'), text: shortId(task.id) }),
+    ),
+    statePair,
+    executionCallout,
+    task.description
+      ? el('div', { class: 'detail-desc', text: task.description })
+      : el('div', { class: 'form-hint', text: tr('detail.noDescription') }),
+  );
+  body.appendChild(hero);
+
+  // The outstanding return reason is part of the first screen so a human
+  // reopening the detail, or the agent about to claim the task, sees why
+  // the last round was sent back without digging through history.
+  if (task.changesRequestedReason) {
+    body.appendChild(el('div', { class: 'execution-callout is-changes', role: 'status' },
+      el('strong', { text: tr('detail.changesRequestedTitle') }),
+      el('p', {
+        text: tr('detail.changesRequestedBody', {
+          by: task.changesRequestedByName || tr('actor.admin'),
+          time: task.changesRequestedAt ? fullTime(task.changesRequestedAt) : '',
+          reason: task.changesRequestedReason,
+        }),
+      }),
+    ));
+  }
+
+  // First screen: task, executor, progress, last updated, and next step.
+  // Secondary metadata stays reachable in a collapsible More information area.
+  const metaGrid = el('div', { class: 'detail-grid detail-first-grid' },
+    detailMeta(tr('detail.assignee'), responsiblePersonName(task) || tr('task.unassigned')),
+    detailMeta(tr('detail.progress'), `${task.progress}%`),
+    detailMeta(tr('detail.lastUpdated'), `${relativeTime(task.updatedAt)} · ${fullTime(task.updatedAt)}`),
+    detailMeta(tr('detail.remaining'), task.remainingWork || tr('detail.none')),
+  );
+  body.appendChild(metaGrid);
+  const moreInfoGrid = el('div', { class: 'detail-grid' },
+    detailMeta(tr('detail.createdBy'), task.createdBy.kind === 'admin'
+      ? tr('detail.createdByAdmin', { name: task.createdBy.name })
+      : task.createdBy.kind === 'member'
+        ? tr('detail.createdByMember', { name: task.createdBy.name })
+        : task.createdBy.name),
+    detailMeta(tr('detail.created'), fullTime(task.createdAt)),
+    detailMeta(tr('detail.lease'), task.leaseExpiresAt ? `${task.leaseActive ? tr('detail.leaseActive', { time: lease }) : tr('detail.leaseInactive')} · ${tr('detail.leaseGeneration', { generation: task.leaseGeneration })}` : tr('detail.leaseNone')),
+    detailMeta(tr('detail.reviewCompletion'), task.completedAt ? tr('detail.completedBy', { status: statusLabel(task.status), name: task.completedByName || tr('actor.admin'), time: fullTime(task.completedAt) }) : task.submittedAt ? tr('detail.submitted', { time: relativeTime(task.submittedAt) }) : tr('detail.notSubmitted')),
+    detailMeta(tr('detail.authLevel'), task.authorizationLevel || 'L1'),
+    detailMeta(tr('detail.group'), task.responsibleGroup
+      ? `${task.responsibleGroup.name || task.responsibleGroup.id} · ${task.responsibleGroup.level}${task.responsibleGroup.frozen ? ` · ${tr('detail.groupFrozen')}` : ''}`
+      : (task.responsibleGroupId || tr('detail.none'))),
+    detailMeta(tr('detail.frozen'), frozen ? tr('detail.frozenReason', { reason: freezeReasonLabel(task.freezeReason) }) : tr('detail.none')),
+    detailMeta(tr('detail.resources'), task.resourceRefs && task.resourceRefs.length ? task.resourceRefs.join(', ') : tr('detail.none')),
+    detailMeta(tr('detail.deadline'), task.deadlineAt ? fullTime(task.deadlineAt) : tr('detail.none')),
+    detailMeta(tr('detail.executor'), task.executor ? task.executor.name : tr('detail.none')),
+  );
+  const moreInfoBody = el('div', { class: 'details-panel-body' }, moreInfoGrid);
+  const moreInfoDetails = el('details', { class: 'details-panel', id: 'detail-more-info-details', dataset: { draftKey: 'detail-more-info' } },
+    el('summary', { text: tr('detail.moreInfo') }),
+    moreInfoBody,
+  );
+  body.appendChild(el('div', { class: 'modal-section' }, moreInfoDetails));
+
+  // Actions + lease state
+  const actionsSection = el('div', { class: 'modal-section' });
+  actionsSection.appendChild(el('div', { class: 'section-title' }, tr('detail.actions')));
+  const actionRow = el('div', { class: 'action-row' });
+  let secondaryCancel = null;
+  actionsSection.appendChild(detailError);
+
+  const approveButton = () => el('button', {
+    type: 'button',
+    class: 'btn btn-primary',
+    disabled: !task.completionReady,
+    title: task.completionReady ? tr('detail.approveTitle') : tr('detail.approveBlockedTitle'),
+    on: {
+      click: (event) => runAction(event.currentTarget, async () => {
+        await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, { body: { status: 'done', expectedLeaseGeneration: task.leaseGeneration } });
+        await refreshTaskAfterMutation(task.id);
+      }, tr('detail.approvedToast')),
+    },
+  }, tr('detail.approveDone'));
+  const requestChangesButton = () => el('button', {
+    type: 'button',
+    class: 'btn btn-secondary',
+    on: {
+      click: () => openChangesForm(async (reason) => {
+        await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, {
+          body: { status: 'open', expectedLeaseGeneration: task.leaseGeneration, changesRequestedReason: reason },
+        });
+        forgetLease(task.id);
+        await refreshTaskAfterMutation(task.id, { clearDraftKeys: ['detail-changes-reason'] });
+      }),
+    },
+  }, tr('detail.requestChanges'));
+  const cancelButton = () => el('button', {
+    type: 'button',
+    class: 'btn btn-danger',
+    on: {
+      click: (event) => {
+        if (!window.confirm(tr('detail.cancelConfirm', { title: task.title }))) return;
+        return runAction(event.currentTarget, async () => {
+          await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, { body: { status: 'cancelled' } });
+          forgetLease(task.id);
+          await refreshTaskAfterMutation(task.id);
+        }, tr('detail.cancelledToast'));
+      },
+    },
+  }, tr('detail.cancelTask'));
+  const toggleBlockedButton = () => el('button', {
+    type: 'button',
+    class: 'btn btn-secondary',
+    on: {
+      click: (event) => runAction(event.currentTarget, async () => {
+        const next = task.status === 'in_progress' ? 'blocked' : 'in_progress';
+        await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, { body: { status: next } });
+        await refreshTaskAfterMutation(task.id);
+      }, tr(task.status === 'in_progress' ? 'detail.blockedToast' : 'detail.resumedToast')),
+    },
+  }, tr(task.status === 'in_progress' ? 'detail.markBlocked' : 'detail.resume'));
+  const releaseButton = () => el('button', {
+    type: 'button',
+    class: 'btn btn-secondary',
+    on: {
+      click: (event) => runAction(event.currentTarget, async () => {
+        await api('POST', `/api/tasks/${encodeURIComponent(task.id)}/release`, { body: {} });
+        forgetLease(task.id);
+        await refreshTaskAfterMutation(task.id);
+      }, tr('detail.releasedToast')),
+    },
+  }, tr('detail.releaseClaim'));
+  const agentDecisionButton = (label, decisionStatus, className) => el('button', {
+    type: 'button',
+    class: className,
+    on: {
+      click: (event) => {
+        if (decisionStatus === 'open') {
+          openChangesForm(async (reason) => {
+            await api('POST', `/api/tasks/${encodeURIComponent(task.id)}/decision`, {
+              body: { status: 'open', expectedLeaseGeneration: task.leaseGeneration, changesRequestedReason: reason },
+            });
+            await refreshTaskAfterMutation(task.id, { clearDraftKeys: ['detail-changes-reason'] });
+          });
+          return undefined;
+        }
+        return runAction(event.currentTarget, async () => {
+          await api('POST', `/api/tasks/${encodeURIComponent(task.id)}/decision`, {
+            body: { status: decisionStatus, expectedLeaseGeneration: task.leaseGeneration },
+          });
+          await refreshTaskAfterMutation(task.id);
+        }, tr(decisionStatus === 'done' ? 'detail.approvedToast' : 'detail.cancelledToast'));
+      },
+    },
+  }, label);
+
+  if (frozen) {
+    actionRow.append(el('p', { class: 'form-hint', text: tr('governance.frozenNotice', { reason: freezeReasonLabel(task.freezeReason) }) }));
+  }
+  if (isL3 && isHuman) {
+    if (completed) {
+      actionRow.append(el('p', { class: 'form-hint', text: tr('detail.closedImmutable') }));
+    } else {
+      const availableActions = [];
+      if (permissions.canChangeFormalStatus && allowedFormalStatuses.length > 0) {
+        const formalSelect = el('select', { class: 'select', 'aria-label': tr('detail.formalStatus'), dataset: { draftKey: 'detail-formal-status' } },
+          ...allowedFormalStatuses.map((value) => el('option', { value }, statusLabel(value))),
+        );
+        formalSelect.value = allowedFormalStatuses[0];
+        setDraftBaseline(formalSelect, formalSelect.value);
+        availableActions.push(
+          formalSelect,
+          el('button', {
+            type: 'button',
+            class: 'btn btn-primary',
+            on: {
+              click: (event) => {
+                // A formal review-to-open move is also a return for changes,
+                // so it goes through the same reason form as the buttons.
+                if (task.status === 'review' && formalSelect.value === 'open') {
+                  openChangesForm(async (reason) => {
+                    await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, { body: { status: 'open', expectedLeaseGeneration: task.leaseGeneration, changesRequestedReason: reason } });
+                    await refreshTaskAfterMutation(task.id, { clearDraftKeys: ['detail-changes-reason', 'detail-formal-status'] });
+                  });
+                  return undefined;
+                }
+                return runAction(event.currentTarget, async () => {
+                  await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, { body: { status: formalSelect.value, expectedLeaseGeneration: task.leaseGeneration } });
+                  await refreshTaskAfterMutation(task.id, { clearDraftKeys: ['detail-formal-status'] });
+                }, tr('detail.formalToast'));
+              },
+            },
+          }, tr('detail.formalApply')),
+        );
+      }
+      if (permissions.canRelease) availableActions.push(releaseButton());
+      const takeoverInCallout = executionState === 'awaiting_takeover' && Boolean(permissions.canTakeOver);
+      if (availableActions.length > 0 || takeoverInCallout) {
+        actionRow.append(el('p', { class: 'form-hint', text: tr('detail.humanOnlyHint') }));
+        actionRow.append(...availableActions);
+      } else {
+        actionRow.append(el('p', { class: 'form-hint', text: tr('detail.noAuthorizedActions') }));
+      }
+    }
+  } else if (isAdmin) {
+    if (completed) {
+      actionRow.append(el('p', { class: 'form-hint', text: tr('detail.closedImmutable') }));
+    } else if (task.status === 'review') {
+      if (permissions.canDecide) {
+        actionRow.append(approveButton(), requestChangesButton());
+        if (permissions.canCancel) secondaryCancel = cancelButton();
+      } else {
+        actionRow.append(el('p', { class: 'form-hint', text: tr('detail.noAuthorizedActions') }));
+      }
+    } else if (task.status === 'open') {
+      if (permissions.canCancel) secondaryCancel = cancelButton();
+      else actionRow.append(el('p', { class: 'form-hint', text: tr('detail.noAuthorizedActions') }));
+    } else if (task.status === 'in_progress' || task.status === 'blocked') {
+      if (permissions.canToggleBlocked) actionRow.append(toggleBlockedButton());
+      if (permissions.canRelease) actionRow.append(releaseButton());
+      if (permissions.canCancel) secondaryCancel = cancelButton();
+      if (actionRow.childNodes.length === 0 && !secondaryCancel) actionRow.append(el('p', { class: 'form-hint', text: tr('detail.noAuthorizedActions') }));
+    } else {
+      actionRow.append(el('p', { class: 'form-hint', text: tr('detail.noAdminActions') }));
     }
   } else if (actor.kind === 'agent') {
-    if (task.status === 'open') {
+    const canClaimL3 = isL3 && !task.leaseActive && !task.executor && ['open', 'in_progress', 'blocked'].includes(task.status);
+    const canClaim = permissions.canClaim !== undefined ? Boolean(permissions.canClaim) : (!frozen && (task.status === 'open' || canClaimL3));
+    if (!completed && task.status === 'review' && permissions.canDecide) {
+      if (permissions.canApprove) actionRow.append(agentDecisionButton(tr('detail.approveDone'), 'done', 'btn btn-primary'));
+      if (permissions.canRequestChanges) actionRow.append(agentDecisionButton(tr('detail.requestChanges'), 'open', 'btn btn-secondary'));
+      if (permissions.canCancel) secondaryCancel = agentDecisionButton(tr('detail.cancelTask'), 'cancelled', 'btn btn-danger');
+    } else if (canClaim) {
       actionRow.append(
         el('button', {
           type: 'button',
@@ -3306,7 +4847,7 @@ function renderTaskDetail(task) {
               await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, {
                 body: { leaseToken: leaseEntry.token, status: 'review' },
               });
-              forgetLease(task.id);
+              if (!isL3) forgetLease(task.id);
               await refreshTaskAfterMutation(task.id);
             }, tr('detail.submittedToast')),
           },
@@ -3352,6 +4893,22 @@ function renderTaskDetail(task) {
           },
         }, tr('detail.releaseClaim')),
       );
+    } else if (l3ReviewLeaseForMe && permissions.canRelease) {
+      actionRow.append(
+        el('button', {
+          type: 'button',
+          class: 'btn btn-secondary',
+          on: {
+            click: (event) => runAction(event.currentTarget, async () => {
+              await api('POST', `/api/tasks/${encodeURIComponent(task.id)}/release`, {
+                body: { leaseToken: leaseEntry.token },
+              });
+              forgetLease(task.id);
+              await refreshTaskAfterMutation(task.id);
+            }, tr('detail.releasedToast')),
+          },
+        }, tr('detail.releaseClaim')),
+      );
     } else if (task.status === 'review' && isAssignee) {
       actionRow.append(el('p', { class: 'form-hint', text: tr('detail.reviewWaitingAssignee') }));
     } else if (task.status === 'review') {
@@ -3364,11 +4921,29 @@ function renderTaskDetail(task) {
       actionRow.append(el('p', { class: 'form-hint', text: tr('detail.noAgentActions') }));
     }
   } else if (actor.kind === 'member') {
-    actionRow.append(el('p', { class: 'form-hint', text: tr('detail.memberActionsHint') }));
+    // Explicit representative decisions are rendered only when the server
+    // says this signed-in member is authorized for this task.
+    if (!completed && permissions.canDecide) {
+      if (task.status === 'review' && permissions.canRequestChanges) {
+        actionRow.append(approveButton(), requestChangesButton());
+      }
+      if (permissions.canCancel) secondaryCancel = cancelButton();
+      if (actionRow.childNodes.length === 0 && !secondaryCancel) {
+        actionRow.append(el('p', { class: 'form-hint', text: tr('detail.memberActionsHint') }));
+      }
+    } else if (completed) {
+      actionRow.append(el('p', { class: 'form-hint', text: tr('detail.closedImmutable') }));
+    } else {
+      actionRow.append(el('p', { class: 'form-hint', text: tr('detail.memberActionsHint') }));
+    }
   }
   if (actionRow.childNodes.length > 0) actionsSection.appendChild(actionRow);
+  actionsSection.appendChild(changesForm);
+  if (secondaryCancel) {
+    moreInfoBody.appendChild(el('div', { class: 'action-row detail-secondary-actions' }, secondaryCancel));
+  }
 
-  if (activeLeaseForMe && leaseEntry) {
+  if ((activeLeaseForMe || l3ReviewLeaseForMe) && leaseEntry) {
     actionsSection.appendChild(
       el('div', { class: 'lease-box', style: null },
         el('strong', { text: tr('detail.leaseHeld', { generation: leaseEntry.generation, remaining: lease || tr('detail.leaseHeldExpiring') }) }),
@@ -3376,7 +4951,7 @@ function renderTaskDetail(task) {
         el('code', { text: leaseEntry.token }),
       ),
     );
-  } else if (isAssignee && task.status === 'review') {
+  } else if (isAssignee && task.status === 'review' && !isL3) {
     actionsSection.appendChild(
       el('div', { class: 'lease-box is-warn' },
         el('strong', { text: tr('detail.leaseClearedReview') }),
@@ -3400,12 +4975,108 @@ function renderTaskDetail(task) {
   }
   body.appendChild(actionsSection);
 
-  // Completion gate
+  // Admin group governance: capacity, representatives, membership, and
+  // frozen-task transfer. This exposes metadata only, never private chat.
+  if (isAdmin && (task.responsibleGroup || frozen)) {
+    const govSection = el('details', { class: 'modal-section details-panel', id: 'detail-governance-details', dataset: { draftKey: 'detail-group-governance' } });
+    govSection.appendChild(el('summary', { text: tr('governance.title') }));
+    const govError = inlineErrorNode();
+    govSection.appendChild(govError);
+    const groupsLoadFailed = Boolean(governanceErrors.groups);
+    const candidatesLoadFailed = Boolean(governanceErrors.candidates);
+    if (groupsLoadFailed || candidatesLoadFailed) {
+      const loadErrorBox = el('div', {});
+      if (groupsLoadFailed) {
+        loadErrorBox.appendChild(el('p', { class: 'form-error', role: 'alert', text: tr('governance.detailGroupsLoadFailed') }));
+      }
+      if (candidatesLoadFailed) {
+        loadErrorBox.appendChild(el('p', { class: 'form-error', role: 'alert', text: tr('governance.detailCandidatesLoadFailed') }));
+      }
+      const retryLoadBtn = el('button', { type: 'button', class: 'btn btn-secondary btn-small' }, tr('governance.retryDetail'));
+      retryLoadBtn.addEventListener('click', () => openTaskDetail(task.id, { refreshOnly: true, forceGovernance: true }));
+      loadErrorBox.appendChild(el('div', { class: 'governance-row' }, retryLoadBtn));
+      govSection.appendChild(loadErrorBox);
+    }
+    const runGov = async (button, fn, successMessage) => {
+      setInlineError(govError, '');
+      await withBusy(button, async () => {
+        try {
+          await fn();
+          if (successMessage) toast(successMessage, 'success');
+        } catch (error) {
+          setInlineError(govError, error.message);
+          toast(error.message, 'error');
+        }
+      });
+    };
+    if (frozen) {
+      govSection.appendChild(el('p', { class: 'form-hint', text: tr('governance.frozenNotice', { reason: freezeReasonLabel(task.freezeReason) }) }));
+      if (!groupsLoadFailed) {
+        const eligible = adminGroups.filter((group) => (
+          group.id !== task.responsibleGroupId
+          && !group.frozen
+          && groupCapacityRank(group.groupLevel) >= taskLevelRank(task.authorizationLevel)
+          && (group.groupLevel === 'G1' || Number(group.effectiveHumanRepresentativeCount) > 0)
+        ));
+        if (eligible.length > 0) {
+          const targetSelect = el('select', { class: 'select', 'aria-label': tr('governance.transferTargetLabel') },
+            ...eligible.map((group) => el('option', { value: group.id }, `${group.name || group.id} (${group.groupLevel})`)),
+          );
+          const transferBtn = el('button', { type: 'button', class: 'btn btn-primary btn-small' }, tr('governance.transferSubmit'));
+          transferBtn.addEventListener('click', () => runGov(transferBtn, async () => {
+            if (!targetSelect.value) return;
+            await api('POST', `/api/tasks/${encodeURIComponent(task.id)}/transfer`, {
+              body: { targetGroupId: targetSelect.value, expectedLeaseGeneration: task.leaseGeneration },
+            });
+            await refreshTaskAfterMutation(task.id);
+          }, tr('governance.transferredToast')));
+          govSection.append(el('div', { class: 'governance-row' }, targetSelect, transferBtn));
+        } else {
+          govSection.appendChild(el('p', { class: 'form-hint', text: tr('governance.noTargets') }));
+        }
+      }
+    }
+    if (task.responsibleGroup && !groupsLoadFailed) {
+      const groupId = task.responsibleGroup.id;
+      const group = adminGroups.find((item) => item.id === groupId) || {
+        id: groupId,
+        name: task.responsibleGroup.name,
+        groupLevel: task.responsibleGroup.level,
+        frozen: task.responsibleGroup.frozen,
+        freezeReason: task.responsibleGroup.freezeReason,
+        representatives: [],
+        effectiveHumanRepresentativeCount: 0,
+      };
+      const controls = el('div', { class: 'governance-controls' });
+      appendGroupGovernanceControls(controls, {
+        group,
+        groupId,
+        candidates,
+        candidatesLoadFailed,
+        membership: groupMembership,
+        runGov,
+        onChanged: async () => {
+          await refreshTaskAfterMutation(task.id);
+        },
+      });
+      govSection.appendChild(controls);
+    }
+    body.appendChild(govSection);
+  }
+
+  // Completion gate: true blockers stay prominent; the clear-state approval
+  // explanation is folded away so it does not crowd the first screen.
   const blockerTotal = task.blockers.children.length + task.blockers.dependencies.length;
-  const blockersBox = el('div', { class: `blockers-box${blockerTotal === 0 ? ' is-clear' : ''}` });
   if (blockerTotal === 0) {
-    blockersBox.append(el('strong', { text: tr('detail.gatesClear') }), el('span', { text: tr('detail.gatesClearNote') }));
-  } else {
+    body.appendChild(el('div', { class: 'modal-section' },
+      el('details', { class: 'details-panel', id: 'detail-gates-details', dataset: { draftKey: 'detail-gates' } },
+        el('summary', { text: tr('detail.gatesClear') }),
+        el('div', { class: 'details-panel-body' }, el('p', { class: 'form-hint', text: tr('detail.gatesClearNote') })),
+      ),
+    ));
+  }
+  const blockersBox = el('div', { class: 'blockers-box' });
+  if (blockerTotal > 0) {
     blockersBox.append(el('strong', { text: tr('detail.gatesBlocked') }));
     const list = el('ul', { class: 'blocker-list' });
     for (const blocker of [...task.blockers.children, ...task.blockers.dependencies]) {
@@ -3417,26 +5088,32 @@ function renderTaskDetail(task) {
       );
     }
     blockersBox.append(list);
+    body.appendChild(el('div', { class: 'modal-section' }, blockersBox));
   }
-  body.appendChild(el('div', { class: 'modal-section' }, blockersBox));
 
   // Progress + notes
   const progressSection = el('div', { class: 'modal-section' });
   progressSection.appendChild(el('div', { class: 'section-title' }, el('span', { text: tr('detail.progress') }), el('span', { class: 'progress-percent', text: `${task.progress}%` })));
   progressSection.appendChild(el('progress', { value: task.progress, max: 100, 'aria-label': tr('task.progressLabel', { percent: task.progress }) }));
-  const canPostProgress = !completed && (isAdmin || (activeLeaseForMe && leaseEntry));
+  const canPostProgress = !completed && (
+    actor.kind === 'agent'
+      ? Boolean(permissions.canReportProgress) && activeLeaseForMe && Boolean(leaseEntry)
+      : Boolean(permissions.canReportProgress)
+  );
   if (canPostProgress) {
-    const noteArea = el('textarea', { class: 'textarea', rows: 2, maxlength: 4000, placeholder: tr('detail.progressNotePlaceholder'), 'aria-label': tr('detail.progressNoteLabel') });
-    const progressInput = el('input', { type: 'number', class: 'input', min: 0, max: 100, step: 1, value: String(task.progress), 'aria-label': tr('detail.progressPercentLabel') });
-    progressInput.disabled = task.status === 'review';
+    const noteArea = el('textarea', { class: 'textarea', rows: 2, maxlength: 4000, placeholder: tr('detail.progressNotePlaceholder'), 'aria-label': tr('detail.progressNoteLabel'), dataset: { draftKey: 'detail-progress-note' } });
+    const progressInput = el('input', { type: 'number', class: 'input', min: 0, max: 100, step: 1, value: String(task.progress), 'aria-label': tr('detail.progressPercentLabel'), dataset: { draftKey: 'detail-progress-percent' } });
+    setDraftBaseline(noteArea, noteArea.value);
+    setDraftBaseline(progressInput, progressInput.value);
+    progressInput.disabled = !isL3 && task.status === 'review';
     const progressError = inlineErrorNode();
     const progressForm = el('form', { class: 'progress-form', autocomplete: 'off' },
       el('div', { class: 'form-grid' },
         el('div', { class: 'form-row span-2' },
-          el('label', { class: 'field-label', text: tr(task.status === 'review' ? 'detail.reviewNoteLabel' : 'detail.progressNoteLabel') }),
+          el('label', { class: 'field-label', text: tr(task.status === 'review' && !isHumanExecutor ? 'detail.reviewNoteLabel' : 'detail.progressNoteLabel') }),
           noteArea,
         ),
-        task.status !== 'review'
+        (isHumanExecutor || task.status !== 'review')
           ? el('div', { class: 'form-row' },
               el('label', { class: 'field-label', text: tr('detail.progressPercentLabel') }),
               progressInput,
@@ -3451,7 +5128,9 @@ function renderTaskDetail(task) {
     progressForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       setInlineError(progressError, '');
-      const message = noteArea.value.trim();
+      const submittedNoteRaw = noteArea.value;
+      const submittedPercentRaw = progressInput.value;
+      const message = submittedNoteRaw.trim();
       if (!message) {
         setInlineError(progressError, tr('detail.progressNoteRequired'));
         noteArea.focus();
@@ -3462,20 +5141,35 @@ function renderTaskDetail(task) {
         setInlineError(progressError, tr('detail.progressPercentInvalid'));
         return;
       }
+      const progressChanged = isDraftControlDirty(progressInput);
+      const submittedSession = captureTaskDetailSession(task.id);
       const submit = progressForm.querySelector('button[type="submit"]');
       await withBusy(submit, async () => {
         try {
-          if (isAdmin) {
-            await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, {
-              body: { note: message, progress: task.status === 'review' ? 100 : percent },
-            });
+          let submittedProgress = null;
+          if (isHumanExecutor) {
+            // Session identity only: a human executor holds no agent lease.
+            const body = { message, ...(progressChanged ? { progress: percent } : {}) };
+            if (body.progress !== undefined) submittedProgress = String(body.progress);
+            await api('POST', `/api/tasks/${encodeURIComponent(task.id)}/progress`, { body });
+          } else if (isAdmin) {
+            const body = { note: message, ...(task.status === 'review' ? { progress: 100 } : (progressChanged ? { progress: percent } : {})) };
+            if (body.progress !== undefined) submittedProgress = String(body.progress);
+            await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, { body });
           } else {
-            await api('POST', `/api/tasks/${encodeURIComponent(task.id)}/progress`, {
-              body: { leaseToken: leaseEntry.token, message, ...(task.status === 'review' ? {} : { progress: percent }) },
+            const body = { leaseToken: leaseEntry.token, message, ...(task.status !== 'review' && progressChanged ? { progress: percent } : {}) };
+            if (body.progress !== undefined) submittedProgress = String(body.progress);
+            await api('POST', `/api/tasks/${encodeURIComponent(task.id)}/progress`, { body });
+          }
+          if (isTaskDetailSessionCurrent(submittedSession)) {
+            settleSubmittedProgressDrafts(submittedSession, {
+              note: submittedNoteRaw,
+              percentRaw: submittedPercentRaw,
+              submittedProgress,
             });
           }
           toast(tr('detail.progressUpdatedToast'), 'success');
-          await refreshTaskAfterMutation(task.id);
+          await refreshTaskAfterMutation(task.id, { session: submittedSession });
         } catch (error) {
           setInlineError(progressError, error.message);
         }
@@ -3494,6 +5188,7 @@ function renderTaskDetail(task) {
         el('div', { class: 'log-item' },
           el('div', { class: 'log-head' },
             el('strong', { text: entry.actor.name }),
+            entry.kind === 'return' ? pill(tr('detail.changesRequestedLog'), 'pill-warn') : null,
             entry.progress !== null ? pill(`${entry.progress}%`, 'pill-accent') : null,
             el('span', { title: fullTime(entry.createdAt), text: relativeTime(entry.createdAt) }),
           ),
@@ -3517,7 +5212,7 @@ function renderTaskDetail(task) {
         el('div', { class: 'subitem' },
           el('div', { class: 'subitem-main' },
             el('button', { type: 'button', class: 'subitem-title-btn', on: { click: () => openTaskDetail(child.id) } }, child.title),
-            el('span', { class: 'subitem-sub', text: tr('detail.subtaskMeta', { assignee: child.assignee ? child.assignee.name : tr('task.unassigned'), percent: child.progress, blocked: child.unfinishedDependencyCount ? tr(pluralKey('detail.subtaskMetaBlocked', child.unfinishedDependencyCount), { count: child.unfinishedDependencyCount }) : '' }) }),
+            el('span', { class: 'subitem-sub', text: tr('detail.subtaskMeta', { assignee: responsiblePersonName(child) || tr('task.unassigned'), percent: child.progress, blocked: child.unfinishedDependencyCount ? tr(pluralKey('detail.subtaskMetaBlocked', child.unfinishedDependencyCount), { count: child.unfinishedDependencyCount }) : '' }) }),
           ),
           el('div', { class: 'subitem-side' }, statusBadge(child.status)),
         ),
@@ -3526,7 +5221,8 @@ function renderTaskDetail(task) {
     subtaskSection.appendChild(list);
   }
   if (canAddSubtask) {
-    const subTitle = el('input', { type: 'text', class: 'input', placeholder: tr('detail.newSubtaskPlaceholder'), maxlength: 200, 'aria-label': tr('detail.newSubtaskLabel') });
+    const subTitle = el('input', { type: 'text', class: 'input', placeholder: tr('detail.newSubtaskPlaceholder'), maxlength: 200, 'aria-label': tr('detail.newSubtaskLabel'), dataset: { draftKey: 'detail-subtask-title' } });
+    setDraftBaseline(subTitle, subTitle.value);
     const subError = inlineErrorNode();
     const subForm = el('form', { class: 'inline-form', autocomplete: 'off' },
       subTitle,
@@ -3549,7 +5245,7 @@ function renderTaskDetail(task) {
             idempotencyKey: makeIdempotencyKey(),
           });
           toast(tr('detail.subtaskAddedToast'), 'success');
-          await refreshTaskAfterMutation(task.id);
+          await refreshTaskAfterMutation(task.id, { clearDraftKeys: ['detail-subtask-title'] });
         } catch (error) {
           setInlineError(subError, error.message);
         }
@@ -3610,10 +5306,11 @@ function renderTaskDetail(task) {
     const existingIds = new Set(task.dependencies.map((dep) => dep.id));
     const candidates = state.tasks.filter((candidate) => candidate.id !== task.id && !existingIds.has(candidate.id));
     if (candidates.length > 0) {
-      const depSelect = el('select', { class: 'select', 'aria-label': tr('detail.dependOnLabel') },
+      const depSelect = el('select', { class: 'select', 'aria-label': tr('detail.dependOnLabel'), dataset: { draftKey: 'detail-dependency-select' } },
         el('option', { value: '' }, tr('detail.chooseDependency')),
         ...candidates.map((candidate) => el('option', { value: candidate.id }, `${statusLabel(candidate.status)} · ${candidate.title}`)),
       );
+      setDraftBaseline(depSelect, depSelect.value || '');
       const depError = inlineErrorNode();
       const depForm = el('form', { class: 'inline-form', autocomplete: 'off' },
         depSelect,
@@ -3631,7 +5328,7 @@ function renderTaskDetail(task) {
           try {
             await api('POST', `/api/tasks/${encodeURIComponent(task.id)}/dependencies`, { body: { dependsOn: [depSelect.value] } });
             toast(tr('detail.dependencyAddedToast'), 'success');
-            await refreshTaskAfterMutation(task.id);
+            await refreshTaskAfterMutation(task.id, { clearDraftKeys: ['detail-dependency-select'] });
           } catch (error) {
             setInlineError(depError, error.message);
           }
@@ -3668,14 +5365,21 @@ function renderTaskDetail(task) {
 
   // Metadata editor
   if (canEditMeta && !completed) {
-    const editTitle = el('input', { type: 'text', class: 'input', maxlength: 200, value: task.title, 'aria-label': tr('detail.titleLabel') });
-    const editDesc = el('textarea', { class: 'textarea', maxlength: 20000, rows: 3, 'aria-label': tr('detail.descriptionLabel') }, task.description);
-    const editPriority = el('select', { class: 'select', 'aria-label': tr('detail.priorityLabel') },
+    const taskDescription = task.description || '';
+    const editTitle = el('input', { type: 'text', class: 'input', maxlength: 200, value: task.title, 'aria-label': tr('detail.titleLabel'), dataset: { draftKey: 'detail-edit-title' } });
+    const editDesc = el('textarea', { class: 'textarea', maxlength: 20000, rows: 3, 'aria-label': tr('detail.descriptionLabel'), dataset: { draftKey: 'detail-edit-description' } }, taskDescription);
+    editDesc.value = taskDescription;
+    const editPriority = el('select', { class: 'select', 'aria-label': tr('detail.priorityLabel'), dataset: { draftKey: 'detail-edit-priority' } },
       el('option', { value: 'low' }, tr('priority.low')),
       el('option', { value: 'normal' }, tr('priority.normal')),
       el('option', { value: 'high' }, tr('priority.high')),
     );
     editPriority.value = task.priority;
+    // Baselines come from the initialized control values (after browser
+    // normalization such as textarea CRLF -> LF), never raw server strings.
+    setDraftBaseline(editTitle, editTitle.value);
+    setDraftBaseline(editDesc, editDesc.value);
+    setDraftBaseline(editPriority, editPriority.value);
     const editError = inlineErrorNode();
     const editForm = el('form', { autocomplete: 'off' },
       el('div', { class: 'form-row' },
@@ -3698,20 +5402,31 @@ function renderTaskDetail(task) {
     editForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       setInlineError(editError, '');
+      const nextTitle = editTitle.value.trim();
+      const baseTitle = String(editTitle.dataset?.draftBase ?? '').trim();
+      const updates = {};
+      if (isDraftControlDirty(editTitle) && nextTitle !== baseTitle) updates.title = nextTitle;
+      if (isDraftControlDirty(editDesc)) updates.description = editDesc.value;
+      if (isDraftControlDirty(editPriority)) updates.priority = editPriority.value;
+      if (Object.keys(updates).length === 0) return;
+      const clearDraftKeys = [];
+      if (updates.title !== undefined) clearDraftKeys.push('detail-edit-title');
+      if (updates.description !== undefined) clearDraftKeys.push('detail-edit-description');
+      if (updates.priority !== undefined) clearDraftKeys.push('detail-edit-priority');
       const submit = editForm.querySelector('button[type="submit"]');
       await withBusy(submit, async () => {
         try {
           await api('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, {
-            body: { title: editTitle.value.trim(), description: editDesc.value, priority: editPriority.value },
+            body: updates,
           });
           toast(tr('detail.updatedToast'), 'success');
-          await refreshTaskAfterMutation(task.id);
+          await refreshTaskAfterMutation(task.id, { clearDraftKeys });
         } catch (error) {
           setInlineError(editError, error.message);
         }
       });
     });
-    const details = el('details', { class: 'details-panel' },
+    const details = el('details', { class: 'details-panel', dataset: { draftKey: 'detail-edit-details' } },
       el('summary', { text: tr('detail.editDetails') }),
       el('div', { class: 'details-panel-body' }, editForm),
     );
@@ -3757,6 +5472,20 @@ async function decideMember(member, action, button) {
   });
 }
 
+async function disableMemberAccount(member, button) {
+  if (state.actor?.kind !== 'admin') return;
+  if (!window.confirm(tr('members.disableConfirm', { name: member.username }))) return;
+  await withBusy(button, async () => {
+    try {
+      await api('POST', `/api/members/${encodeURIComponent(member.id)}/disable`, { body: {} });
+      await loadMembers({ silent: true });
+      toast(tr('members.disabledToast', { name: member.username }), 'info');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+}
+
 function renderMembers() {
   const list = document.getElementById('members-list');
   const count = document.getElementById('members-count');
@@ -3788,9 +5517,43 @@ function renderMembers() {
       active: 'members.statusActive',
       invited: 'members.statusInvited',
       pending: 'members.statusPending',
-      disabled: 'members.statusRejected',
+      disabled: 'members.statusDisabled',
     }[member.status] || 'members.statusDisabled';
     const canDecide = state.actor?.kind === 'admin' && member.status === 'pending';
+    const canDisable = state.actor?.kind === 'admin' && member.role === 'member' && member.status === 'active' && !isSelf;
+    const actionNodes = [];
+    if (canDecide) {
+      actionNodes.push(
+        el('button', {
+          id: `member-approve-${member.id}`,
+          type: 'button',
+          class: 'btn btn-primary btn-small member-approve',
+          dataset: { action: 'approve', userId: member.id },
+          'aria-label': `${tr('members.approve')} ${member.username}`,
+          on: { click: (event) => { void decideMember(member, 'approve', event.currentTarget); } },
+        }, tr('members.approve')),
+        el('button', {
+          id: `member-reject-${member.id}`,
+          type: 'button',
+          class: 'btn btn-secondary btn-small member-reject',
+          dataset: { action: 'reject', userId: member.id },
+          'aria-label': `${tr('members.reject')} ${member.username}`,
+          on: { click: (event) => { void decideMember(member, 'reject', event.currentTarget); } },
+        }, tr('members.reject')),
+      );
+    }
+    if (canDisable) {
+      actionNodes.push(
+        el('button', {
+          id: `member-disable-${member.id}`,
+          type: 'button',
+          class: 'btn btn-secondary btn-small member-disable',
+          dataset: { action: 'disable', userId: member.id },
+          'aria-label': `${tr('members.disable')} ${member.username}`,
+          on: { click: (event) => { void disableMemberAccount(member, event.currentTarget); } },
+        }, tr('members.disable')),
+      );
+    }
     list.appendChild(
       el('article', {
         class: `member-card${member.role === 'member' ? ' member-card-regular' : ''}${member.status === 'pending' ? ' member-card-pending' : ''}`,
@@ -3809,26 +5572,7 @@ function renderMembers() {
             member.displayName && member.displayName !== member.username ? el('span', { text: member.displayName }) : null,
           ),
         ),
-        canDecide
-          ? el('div', { class: 'member-actions' },
-              el('button', {
-                id: `member-approve-${member.id}`,
-                type: 'button',
-                class: 'btn btn-primary btn-small member-approve',
-                dataset: { action: 'approve', userId: member.id },
-                'aria-label': `${tr('members.approve')} ${member.username}`,
-                on: { click: (event) => { void decideMember(member, 'approve', event.currentTarget); } },
-              }, tr('members.approve')),
-              el('button', {
-                id: `member-reject-${member.id}`,
-                type: 'button',
-                class: 'btn btn-secondary btn-small member-reject',
-                dataset: { action: 'reject', userId: member.id },
-                'aria-label': `${tr('members.reject')} ${member.username}`,
-                on: { click: (event) => { void decideMember(member, 'reject', event.currentTarget); } },
-              }, tr('members.reject')),
-            )
-          : null,
+        actionNodes.length > 0 ? el('div', { class: 'member-actions' }, ...actionNodes) : null,
       ),
     );
   }
@@ -5181,8 +6925,32 @@ function bindStaticEvents() {
   }
 
   for (const button of document.querySelectorAll('.nav-btn')) {
-    button.addEventListener('click', () => switchView(button.dataset.view));
+    button.addEventListener('click', () => {
+      if (button.dataset.view) {
+        closeNavMenus();
+        switchView(button.dataset.view);
+      } else if (button.id === 'nav-more-btn') {
+        toggleNavMenu('nav-more-btn', 'nav-more-panel');
+      } else if (button.id === 'nav-actions-btn') {
+        toggleNavMenu('nav-actions-btn', 'nav-actions-panel');
+      }
+    });
   }
+  for (const { buttonId, panelId } of [{ buttonId: 'nav-more-btn', panelId: 'nav-more-panel' }, { buttonId: 'nav-actions-btn', panelId: 'nav-actions-panel' }]) {
+    const menuButton = document.getElementById(buttonId);
+    const menuPanel = document.getElementById(panelId);
+    if (menuButton && !menuButton.dataset.view) {
+      menuButton.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') closeNavMenus({ returnFocus: true });
+      });
+    }
+    if (menuPanel) {
+      menuPanel.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') closeNavMenus({ returnFocus: true });
+      });
+    }
+  }
+  document.getElementById('nav-actions-btn')?.addEventListener('click', () => toggleNavMenu('nav-actions-btn', 'nav-actions-panel'));
   document.getElementById('brand-home').addEventListener('click', () => switchView('board'));
   document.getElementById('refresh-button').addEventListener('click', refreshNow);
   for (const selectId of ['workspace-select', 'login-workspace-select']) {
@@ -5197,9 +6965,7 @@ function bindStaticEvents() {
     state.mail.pendingOnly = false;
     switchView('agents');
   });
-  document.getElementById('offclock-start-btn').addEventListener('click', (event) => startOffclock(event.currentTarget));
   document.getElementById('publish-goal-btn').addEventListener('click', () => openCreateTaskModal({ kind: 'goal' }));
-  document.getElementById('new-task-btn').addEventListener('click', () => openCreateTaskModal({ kind: 'task' }));
   document.getElementById('register-agent-btn').addEventListener('click', () => openRegisterModal());
   document.getElementById('invite-member-btn')?.addEventListener('click', () => openInviteMemberModal());
   document.getElementById('compose-mail-btn').addEventListener('click', () => openComposeModal());
@@ -5211,6 +6977,11 @@ function bindStaticEvents() {
   });
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !document.getElementById('modal-root').hidden) closeModal();
+  });
+  document.addEventListener('pointerdown', (event) => {
+    const target = event.target;
+    const insideMenu = target && typeof target.closest === 'function' && target.closest('.nav-menu');
+    if (!insideMenu) closeNavMenus();
   });
   for (const button of document.querySelectorAll('[data-copy]')) {
     button.addEventListener('click', () => copyText(button.dataset.copy));

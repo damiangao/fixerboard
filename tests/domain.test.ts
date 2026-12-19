@@ -792,7 +792,7 @@ test('agent creators cannot edit metadata while a task is in review; admin excep
   assert.equal(adminEdited.description, 'Admin clarification');
 
   // Request changes reopens the task; the agent creator can edit again (and admin done is still blocked here).
-  assert.equal(service.updateTask(admin, created.id, { status: 'open' }).status, 'open');
+  assert.equal(service.updateTask(admin, created.id, { status: 'open', changesRequestedReason: 'Clarify the title scope' }).status, 'open');
   assert.equal(service.updateTask(alice.actor, created.id, { title: 'Agent edits after reopen' }).title, 'Agent edits after reopen');
 
   // Terminal lock applies to both creator and admin.
@@ -853,7 +853,7 @@ test('expectedLeaseGeneration fences a stale approve after reopen and reclaim, w
   expectHttpError(() => service.updateTask(admin, task.id, { status: 'done', expectedLeaseGeneration: '1' }), 400, 'validation_error');
 
   // Request changes, reclaim (generation 2), and resubmit: the stale tab's generation is now obsolete.
-  service.updateTask(admin, task.id, { status: 'open' });
+  service.updateTask(admin, task.id, { status: 'open', changesRequestedReason: 'Second round needs a counter-proof' });
   const secondClaim = service.claimTask(alice.actor, task.id);
   const secondReview = service.updateTask(alice.actor, task.id, {
     leaseToken: secondClaim.lease.token,

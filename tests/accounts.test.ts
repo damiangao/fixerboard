@@ -372,8 +372,6 @@ test('admin-created and invited regular members are distinct actors with board/c
   for (const [method, apiPath, body] of [
     ['POST', '/api/members', { username: 'nope', password: 'NopePassw0rd!' }],
     ['GET', '/api/setup', undefined],
-    ['GET', '/api/offclock', undefined],
-    ['POST', '/api/offclock/start', {}],
     ['POST', '/api/agents/register', { name: 'nope-agent' }],
   ] as const) {
     const response = await requestJson(running.url, method, apiPath, {

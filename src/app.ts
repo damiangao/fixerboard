@@ -25,7 +25,6 @@ import {
 } from './config.ts';
 import { ContextService } from './context.ts';
 import { HttpError, conflict, forbidden, isHttpError, unauthorized, validationError } from './errors.ts';
-import { OffclockService } from './offclock.ts';
 import { BoardStore, DEFAULT_WORKSPACE_ID, WORKSPACE_HEADER_NAME } from './store.ts';
 import type { WorkspaceMeta } from './store.ts';
 import {
@@ -77,6 +76,7 @@ function publicActor(actor: Actor): { kind: 'admin' | 'agent' | 'member'; id: st
     name: actor.name,
     role: actor.role,
     ...(actor.kind === 'member' ? { userId: actor.userId } : {}),
+    ...(actor.kind === 'admin' && actor.userId ? { userId: actor.userId } : {}),
   };
 }
 
@@ -90,7 +90,6 @@ export class OffclockApp {
   readonly store: BoardStore;
   readonly board: BoardService;
   readonly chat: ChatService;
-  readonly offclock: OffclockService;
   readonly context: ContextService;
   readonly accounts: AccountService;
   readonly weixin: WeixinBridgeService;
@@ -140,7 +139,6 @@ export class OffclockApp {
     if (storedDefault) this.defaultRuntime.meta = storedDefault;
     this.board = this.defaultRuntime.board;
     this.chat = this.defaultRuntime.chat;
-    this.offclock = this.defaultRuntime.offclock;
     this.context = this.defaultRuntime.context;
     this.accounts = this.defaultRuntime.accounts;
     this.weixin = this.defaultRuntime.weixin;
@@ -1022,6 +1020,14 @@ export class OffclockApp {
       return;
     }
 
+    const memberDisableMatch = /^\/api\/members\/([^/]+)\/disable$/.exec(pathname);
+    if (memberDisableMatch) {
+      if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
+      const member = rt.accounts.disableMember(actor, this.decodeSegment(memberDisableMatch[1] as string));
+      sendJson(200, { member }, actor);
+      return;
+    }
+
     if (pathname === '/api/members') {
       if (method === 'GET') {
         const members = rt.accounts.listMembers(actor);
@@ -1105,6 +1111,8 @@ export class OffclockApp {
           kind: query.get('kind') ?? undefined,
           parentId: query.get('parentId') ?? undefined,
           assignee: query.get('assignee') ?? undefined,
+          authorizationLevel: query.get('authorizationLevel') ?? undefined,
+          responsibleGroupId: query.get('responsibleGroupId') ?? undefined,
           limit: query.get('limit') ?? undefined,
           offset: query.get('offset') ?? undefined,
         });
@@ -1128,6 +1136,37 @@ export class OffclockApp {
       const taskId = this.decodeSegment(depsRemoveMatch[1] as string);
       const dependencyId = this.decodeSegment(depsRemoveMatch[2] as string);
       const task = rt.board.removeDependency(actor, taskId, dependencyId);
+      sendJson(200, { task }, actor);
+      return;
+    }
+
+    const transferMatch = /^\/api\/tasks\/([^/]+)\/transfer$/.exec(pathname);
+    if (transferMatch) {
+      if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
+      const body = await this.readJsonBody(req);
+      const task = rt.board.transferTask(actor, this.decodeSegment(transferMatch[1] as string), body);
+      sendJson(200, { task }, actor);
+      return;
+    }
+
+    const decisionMatch = /^\/api\/tasks\/([^/]+)\/decision$/.exec(pathname);
+    if (decisionMatch) {
+      if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
+      const body = await this.readJsonBody(req);
+      const task = rt.board.decideTask(actor, this.decodeSegment(decisionMatch[1] as string), body);
+      sendJson(200, { task }, actor);
+      return;
+    }
+
+    const takeoverMatch = /^\/api\/tasks\/([^/]+)\/takeover$/.exec(pathname);
+    if (takeoverMatch) {
+      if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
+      // Human takeover is a session-only operation: bearer credentials
+      // (admin or agent) never open this route, and the taker comes from
+      // the authenticated session actor, never from the request body.
+      if (!auth.viaCookie) throw forbidden('Human takeover requires a signed-in session');
+      const body = await this.readJsonBody(req);
+      const task = rt.board.takeoverTask(actor, this.decodeSegment(takeoverMatch[1] as string), body);
       sendJson(200, { task }, actor);
       return;
     }
@@ -1253,6 +1292,94 @@ export class OffclockApp {
     }
 
     // ---------------------------------------------------------------------
+    // Group governance (capacity, representatives, membership, freeze)
+    // ---------------------------------------------------------------------
+    if (pathname === '/api/groups') {
+      if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
+      const groups = rt.chat.listGroupGovernance(actor);
+      sendJson(200, { groups, count: groups.length }, actor);
+      return;
+    }
+
+    const groupRepMatch = /^\/api\/groups\/([^/]+)\/representatives\/(human|agent)\/([^/]+)$/.exec(pathname);
+    if (groupRepMatch) {
+      const groupId = this.decodeSegment(groupRepMatch[1] as string);
+      const kind = groupRepMatch[2] as string;
+      const subjectId = this.decodeSegment(groupRepMatch[3] as string);
+      if (method === 'PUT') {
+        const body = await this.readJsonBody(req);
+        const group = rt.chat.authorizeRepresentative(actor, groupId, kind, subjectId, body);
+        sendJson(200, { group }, actor);
+        return;
+      }
+      if (method === 'DELETE') {
+        const group = rt.chat.revokeRepresentative(actor, groupId, kind, subjectId, {
+          reason: query.get('reason') ?? null,
+        });
+        sendJson(200, { group }, actor);
+        return;
+      }
+      this.methodNotAllowed(res, ['PUT', 'DELETE']);
+    }
+
+    const groupRepSimpleMatch = /^\/api\/groups\/([^/]+)\/representatives\/([^/]+)$/.exec(pathname);
+    if (groupRepSimpleMatch) {
+      const groupId = this.decodeSegment(groupRepSimpleMatch[1] as string);
+      const subjectId = this.decodeSegment(groupRepSimpleMatch[2] as string);
+      if (method === 'PUT') {
+        const body = await this.readJsonBody(req);
+        const kind = query.get('kind') ?? query.get('subjectKind')
+          ?? (isRecord(body) ? body.kind ?? body.subjectKind : undefined);
+        const group = rt.chat.authorizeRepresentative(actor, groupId, kind, subjectId, body);
+        sendJson(200, { group }, actor);
+        return;
+      }
+      if (method === 'DELETE') {
+        const kind = query.get('kind') ?? query.get('subjectKind');
+        const group = rt.chat.revokeRepresentative(actor, groupId, kind, subjectId, {
+          reason: query.get('reason') ?? null,
+        });
+        sendJson(200, { group }, actor);
+        return;
+      }
+      this.methodNotAllowed(res, ['PUT', 'DELETE']);
+    }
+
+    const groupLeaveMatch = /^\/api\/groups\/([^/]+)\/leave$/.exec(pathname);
+    if (groupLeaveMatch) {
+      if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
+      const result = rt.chat.leaveGroup(actor, this.decodeSegment(groupLeaveMatch[1] as string));
+      sendJson(200, result, actor);
+      return;
+    }
+
+    const groupMembersMatch = /^\/api\/groups\/([^/]+)\/members$/.exec(pathname);
+    if (groupMembersMatch) {
+      if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
+      const body = await this.readJsonBody(req);
+      const group = rt.chat.addGroupMembers(actor, this.decodeSegment(groupMembersMatch[1] as string), body);
+      sendJson(200, { group }, actor);
+      return;
+    }
+
+    const groupDetailMatch = /^\/api\/groups\/([^/]+)$/.exec(pathname);
+    if (groupDetailMatch) {
+      const groupId = this.decodeSegment(groupDetailMatch[1] as string);
+      if (method === 'GET') {
+        const group = rt.chat.getGroupGovernance(actor, groupId);
+        sendJson(200, { group }, actor);
+        return;
+      }
+      if (method === 'PATCH') {
+        const body = await this.readJsonBody(req);
+        const group = rt.chat.setGroupLevel(actor, groupId, body);
+        sendJson(200, { group }, actor);
+        return;
+      }
+      this.methodNotAllowed(res, ['GET', 'PATCH']);
+    }
+
+    // ---------------------------------------------------------------------
     // Chat (private, member-only; admin is a member like anyone else)
     // ---------------------------------------------------------------------
     if (pathname === '/api/chat/conversations') {
@@ -1357,26 +1484,6 @@ export class OffclockApp {
       });
       if (clientClosed || res.writableEnded) return;
       sendJson(200, result, actor);
-      return;
-    }
-
-    // ---------------------------------------------------------------------
-    // Offclock (admin-only return briefing)
-    // ---------------------------------------------------------------------
-    if (pathname === '/api/offclock') {
-      if (method !== 'GET') this.methodNotAllowed(res, ['GET']);
-      sendJson(200, rt.offclock.get(actor), actor);
-      return;
-    }
-    if (pathname === '/api/offclock/start') {
-      if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
-      sendJson(201, rt.offclock.start(actor), actor);
-      return;
-    }
-    if (pathname === '/api/offclock/end') {
-      if (method !== 'POST') this.methodNotAllowed(res, ['POST']);
-      const body = await this.readJsonBody(req);
-      sendJson(200, rt.offclock.end(actor, body), actor);
       return;
     }
 

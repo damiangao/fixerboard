@@ -160,24 +160,34 @@
           <nav id="nav-tabs" class="nav-tabs" aria-label="Views" data-i18n-aria-label="nav.views">
             <button type="button" class="nav-btn is-active" data-view="board" data-i18n="nav.board">Board</button>
             <button type="button" class="nav-btn" data-view="chat" data-i18n="nav.chat">Chat</button>
-            <button type="button" class="nav-btn" data-view="agents" data-i18n="nav.agents">Agents &amp; Mail</button>
-            <button type="button" id="nav-members" class="nav-btn" data-view="members" data-i18n="nav.members">Members</button>
-            <button type="button" id="nav-context" class="nav-btn" data-view="context" data-i18n="nav.context">Context Sync</button>
-            <button type="button" id="nav-setup" class="nav-btn" data-view="setup" data-i18n="nav.setup">Skill setup</button>
+            <div class="nav-menu" id="nav-more-menu">
+              <button type="button" id="nav-more-btn" class="nav-btn nav-menu-trigger" aria-haspopup="true" aria-expanded="false" aria-controls="nav-more-panel" data-i18n="nav.more">More</button>
+              <div id="nav-more-panel" class="nav-menu-panel" hidden role="menu" aria-label="More views" data-i18n-aria-label="nav.moreViews">
+                <button type="button" class="nav-btn nav-menu-item" data-view="agents" data-i18n="nav.agents">Agents &amp; Mail</button>
+                <button type="button" id="nav-members" class="nav-btn nav-menu-item" data-view="members" data-i18n="nav.members">Members</button>
+                <button type="button" id="nav-context" class="nav-btn nav-menu-item" data-view="context" data-i18n="nav.context">Context Sync</button>
+                <button type="button" id="nav-setup" class="nav-btn nav-menu-item" data-view="setup" data-i18n="nav.setup">Skill setup</button>
+              </div>
+            </div>
           </nav>
           <div class="topbar-actions">
             <label class="workspace-label field-label" for="workspace-select" data-i18n="workspace.label">Workspace</label>
             <select id="workspace-select" class="select workspace-select"></select>
-            <button type="button" id="new-workspace-btn" class="btn btn-ghost btn-small" hidden data-i18n="workspace.new">+ New workspace</button>
             <button type="button" id="inbox-button" class="inbox-chip" hidden aria-label="Open inbox">
               <span aria-hidden="true">✉</span><span id="inbox-count">Inbox</span>
             </button>
-            <button type="button" id="refresh-button" class="btn btn-ghost btn-small" title="Refresh current view" data-i18n-title="refresh.title">↻ Refresh</button>
             <div id="actor-chip" class="actor-chip"></div>
-            <button type="button" id="logout-button" class="btn btn-ghost btn-small" data-i18n="header.signOut">Sign out</button>
-            <div class="lang-switch topbar-lang" role="group" aria-label="Interface language" data-lang-group>
-              <button type="button" class="lang-btn" data-locale="zh" aria-pressed="false">中文</button>
-              <button type="button" class="lang-btn" data-locale="en" aria-pressed="true">English</button>
+            <div class="nav-menu" id="nav-actions-menu">
+              <button type="button" id="nav-actions-btn" class="btn btn-ghost btn-small nav-menu-trigger" aria-haspopup="true" aria-expanded="false" aria-controls="nav-actions-panel" data-i18n="nav.actions">Actions</button>
+              <div id="nav-actions-panel" class="nav-menu-panel nav-menu-panel-actions" hidden role="menu" aria-label="Actions" data-i18n-aria-label="nav.actions">
+                <button type="button" id="new-workspace-btn" class="btn btn-ghost btn-small" hidden data-i18n="workspace.new">+ New workspace</button>
+                <button type="button" id="refresh-button" class="btn btn-ghost btn-small" title="Refresh current view" data-i18n-title="refresh.title">↻ Refresh</button>
+                <button type="button" id="logout-button" class="btn btn-ghost btn-small" data-i18n="header.signOut">Sign out</button>
+                <div class="lang-switch topbar-lang" role="group" aria-label="Interface language" data-lang-group>
+                  <button type="button" class="lang-btn" data-locale="zh" aria-pressed="false">中文</button>
+                  <button type="button" class="lang-btn" data-locale="en" aria-pressed="true">English</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -187,19 +197,18 @@
         <section id="view-board" class="view">
           <div class="page-head">
             <div>
-              <p class="eyebrow" data-i18n="board.eyebrow">Goal board</p>
-              <h1 data-i18n="board.heading">What are we fixing next?</h1>
-              <p class="page-subtitle" data-i18n="board.subtitle">Publish a goal, let agents claim and break it down, and keep every hand-off visible.</p>
+              <h1 data-i18n="board.heading">Board</h1>
             </div>
             <div class="page-actions">
-              <button type="button" id="offclock-start-btn" class="btn btn-secondary" hidden title="Mark a boundary before stepping away; returning shows actual submissions, reviews, and blocked tasks." data-i18n="board.offclockStart" data-i18n-title="board.offclockStartTitle">Start Offclock</button>
-              <button type="button" id="new-task-btn" class="btn btn-secondary" data-i18n="board.newTask">+ New task</button>
-              <button type="button" id="publish-goal-btn" class="btn btn-primary" data-i18n="board.publishGoal">+ Publish goal</button>
+              <button type="button" id="publish-goal-btn" class="btn btn-primary" data-i18n="board.publishGoal">+ New</button>
             </div>
           </div>
-          <section id="offclock-panel" class="offclock-panel" aria-label="Offclock briefing" data-i18n-aria-label="offclock.label" hidden></section>
           <div id="agent-inbox-callout" class="callout callout-mail" hidden></div>
-          <div id="board-stats" class="stats-row" aria-live="polite"></div>
+          <div id="board-action-hint" class="board-action-hint" aria-live="polite" hidden></div>
+          <details id="board-formal-note-details" class="board-formal-note-details" hidden>
+            <summary data-i18n="board.formalNoteTitle">About status</summary>
+            <p id="board-formal-note" class="board-formal-note" data-i18n="board.formalNote"></p>
+          </details>
           <div id="board-toolbar" class="toolbar" hidden>
             <div class="search-wrap">
               <span class="search-icon" aria-hidden="true">⌕</span>

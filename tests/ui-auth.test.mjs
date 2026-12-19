@@ -177,7 +177,8 @@ async function createSessionHarness(apiImpl) {
     mockNode('agent-inbox-callout', { children: [{ id: 'old-callout' }] }),
     mockNode('board-toolbar'),
     mockNode('board-result-count', { textContent: '3 of 9 tasks match' }),
-    mockNode('board-stats', { children: [{ id: 'old-stat' }] }),
+    mockNode('board-action-hint', { children: [{ id: 'old-hint' }] }),
+    mockNode('board-formal-note', { children: [{ id: 'old-note' }] }),
     mockNode('board-empty', { children: [{ id: 'old-empty' }] }),
     mockNode('board-columns', { children: [{ id: 'old-task-card' }] }),
     mockNode('board-no-results', { children: [{ id: 'old-noresults' }] }),
@@ -225,9 +226,6 @@ async function createSessionHarness(apiImpl) {
     messages: [{ id: 'msg_1', body: 'secret mail' }],
     inbox: { pendingCount: 3 },
     leaseTokens: new Map([['tsk_1', 'lease-secret']]),
-    offclock: { active: true, briefing: { counts: {} }, serverTime: 1 },
-    offclockRequest: 1,
-    offclockMutationRequest: 2,
     board: { search: 'secret search', status: 'review' },
     mail: { box: 'inbox', pendingOnly: true },
     context: { agentId: 'agt_old', states: [{ path: 'secret.ts' }], pathInput: 'secret.ts', forceFull: true, readResult: { content: 'secret' }, readError: 'x' },
@@ -242,7 +240,7 @@ async function createSessionHarness(apiImpl) {
       historyEpoch: 4, initialRequest: null, readPending: null, polling: true, loading: true, loadingOlder: true, loaded: true,
     },
   };
-  const calls = { stopTimers: 0, closeModal: 0, renderOffclock: 0 };
+  const calls = { stopTimers: 0, closeModal: 0 };
   const toasts = [];
   const apiCalls = [];
   const byId = new Map(nodes.map((node) => [node.id, node]));
@@ -252,7 +250,6 @@ async function createSessionHarness(apiImpl) {
     document: mockDocument(nodes, navButtons, sections),
     stopTimers: () => { calls.stopTimers += 1; },
     closeModal: () => { calls.closeModal += 1; },
-    renderOffclock: () => { calls.renderOffclock += 1; },
     clearNode: (node) => { if (node) node.replaceChildren(); },
     tr: (key) => t('en', key),
     toast: (text, kind) => toasts.push({ text, kind }),
@@ -294,7 +291,7 @@ test('clearSession clears rendered chat draft/history/badges and account views, 
   assert.equal(byId.get('agent-inbox-callout').hidden, true);
   assert.equal(byId.get('agent-inbox-callout').children.length, 0);
   // Other account views cleared.
-  for (const id of ['board-stats', 'board-columns', 'agents-list', 'mail-controls', 'messages-list', 'members-list', 'context-view-content', 'setup-view-content', 'toast-region']) {
+  for (const id of ['board-action-hint', 'board-formal-note', 'board-columns', 'agents-list', 'mail-controls', 'messages-list', 'members-list', 'context-view-content', 'setup-view-content', 'toast-region']) {
     assert.equal(byId.get(id).children.length, 0, `${id} should be cleared`);
   }
   assert.equal(byId.get('board-search').value, '');
@@ -344,7 +341,6 @@ test('enterApp selects board before revealing the next app (no previous-view fla
     document: mockDocument(nodes, navButtons, sections),
     renderActorChip: () => undefined,
     updateNavForRole: () => undefined,
-    renderOffclock: () => undefined,
     renderInboxBadge: () => undefined,
     renderInboxCallout: () => undefined,
     loadSetup: async () => undefined,
@@ -690,7 +686,7 @@ test('workspace selectors wire per-space requests, keep default reachable before
   assert.deepEqual(nodeListeners.get('workspace-select'), ['change']);
   assert.deepEqual(nodeListeners.get('login-workspace-select'), ['change']);
   assert.deepEqual(nodeListeners.get('logout-button'), ['click']);
-  assert.deepEqual(docListeners, ['keydown']);
+  assert.deepEqual(docListeners, ['keydown', 'pointerdown']);
 
   // Before sign-in the full catalog is unavailable; the fallback selector
   // still offers default plus the remembered non-default workspace.
@@ -849,4 +845,106 @@ test('creating a workspace adds it to the cached catalog before switching to it'
   assert.deepEqual(calls.switched, ['created']);
   assert.equal(calls.closed, 1);
   assert.equal(calls.toasts.length, 1);
+});
+
+test('MVP reduction: main navigation is Board/Chat only, secondary views live in More and account actions in Actions', async () => {
+  const html = await readRepoFile('public/index.html');
+  const app = await readRepoFile('public/app.js');
+  const navSlice = html.slice(html.indexOf('id="nav-tabs"'), html.indexOf('</nav>', html.indexOf('id="nav-tabs"')));
+  const directSlice = navSlice.slice(0, navSlice.indexOf('id="nav-more-menu"'));
+  const directViews = [...directSlice.matchAll(/data-view="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(directViews, ['board', 'chat'], 'only Board and Chat are direct main navigation');
+  assert.match(navSlice, /id="nav-more-btn"[^>]*data-i18n="nav\.more"/);
+  assert.match(navSlice, /id="nav-more-panel"/);
+  for (const view of ['agents', 'members', 'context', 'setup']) {
+    assert.match(navSlice, new RegExp(`data-view="${view}"`), `More menu reaches ${view}`);
+  }
+  assert.match(html, /id="nav-members"/);
+  assert.match(html, /id="nav-context"/);
+  assert.match(html, /id="nav-setup"/);
+  const actionsStart = html.indexOf('id="nav-actions-panel"');
+  const actionsSlice = html.slice(actionsStart, html.indexOf('</header>', actionsStart));
+  for (const id of ['new-workspace-btn', 'refresh-button', 'logout-button']) {
+    assert.ok(actionsSlice.includes(`id="${id}"`), `Actions menu contains ${id}`);
+  }
+  assert.match(actionsSlice, /class="lang-switch topbar-lang"/);
+  assert.match(html, /id="workspace-select"/);
+  assert.match(html, /id="inbox-button"/);
+  assert.match(html, /id="actor-chip"/);
+  // Keyboard behaviour: trigger toggles, Escape closes and returns focus.
+  assert.match(app, /function toggleNavMenu\(buttonId, panelId\)/);
+  assert.match(app, /function closeNavMenus\(\{ returnFocus = false \} = \{\}\)/);
+  assert.match(app, /event\.key === 'Escape'.*closeNavMenus\(\{ returnFocus: true \}\)/s);
+  assert.match(app, /const wasOpen = Boolean\(panel && !panel\.hidden\)/);
+  assert.match(app, /document\.addEventListener\('pointerdown'/);
+  assert.match(app, /target\.closest\('\.nav-menu'\)/);
+  assert.match(app, /syncMoreNavActive\(view\)/);
+  // Role guards in switchView are unchanged.
+  assert.match(app, /if \(view === 'setup' && state\.actor\?\.kind !== 'admin'\)/);
+  assert.match(app, /if \(view === 'context' && state\.actor\?\.kind === 'member'\)/);
+  // Trusted registered name wins over the generic admin label.
+  const chipSlice = app.slice(app.indexOf('function renderActorChip()'), app.indexOf('\nfunction updateNavForRole', app.indexOf('function renderActorChip()')));
+  assert.match(chipSlice, /chatTrustedSelfName\(\)/);
+  assert.match(chipSlice, /const displayName = trustedName \|\| state\.actor\.name/);
+});
+
+test('MVP reduction: board has one create entry, no stat cards, a compact action hint and a formal-status note', async () => {
+  const html = await readRepoFile('public/index.html');
+  const app = await readRepoFile('public/app.js');
+  const boardSlice = html.slice(html.indexOf('id="view-board"'), html.indexOf('id="view-chat"'));
+  assert.match(boardSlice, /id="publish-goal-btn"/);
+  assert.doesNotMatch(boardSlice, /id="new-task-btn"/);
+  assert.doesNotMatch(boardSlice, /id="board-stats"/);
+  assert.match(boardSlice, /id="board-action-hint"/);
+  assert.match(boardSlice, /id="board-formal-note-details"[^>]*hidden/);
+  assert.match(boardSlice, /id="board-formal-note"[^>]*data-i18n="board\.formalNote"/);
+  assert.doesNotMatch(boardSlice, /board\.eyebrow/);
+  assert.doesNotMatch(boardSlice, /board\.subtitle/);
+  assert.match(boardSlice, /data-i18n="board\.heading">Board</);
+  assert.doesNotMatch(app, /stat-card/);
+  assert.doesNotMatch(app, /empty-steps/);
+  assert.match(app, /board\.actionHint/);
+  assert.match(app, /board\.actionBlocked/);
+  assert.match(app, /executionStateFor\(t\) === 'awaiting_takeover'/);
+  // Unified + New entry on empty and data pages; modal still defaults to a goal.
+  assert.match(boardSlice, /id="publish-goal-btn"[^>]*data-i18n="board\.publishGoal">\+ New</);
+  assert.match(app, /openCreateTaskModal\(\{ kind: 'goal' \}\)/);
+  assert.match(app, /kindSelect\.value = kind/);
+  assert.match(app, /publishGoalBtn\.hidden = tasks\.length === 0/);
+  assert.match(app, /createModalTitleText = tr\(isGoal \? 'create\.titleGoal' : 'create\.titleTask'\)/);
+  assert.match(app, /submitBtn\.textContent = tr\(isGoal \? 'create\.submitGoal' : 'create\.submitTask'\)/);
+});
+
+test('MVP reduction: create keeps defaults in More options and detail keeps first-screen actions with folded metadata', async () => {
+  const app = await readRepoFile('public/app.js');
+  const createSlice = app.slice(app.indexOf('const moreOptions = el'), app.indexOf('createModalTitleText =', app.indexOf('const moreOptions = el')));
+  assert.match(createSlice, /create\.moreOptions/);
+  assert.match(createSlice, /kindField/);
+  assert.match(createSlice, /parentField/);
+  assert.match(createSlice, /priorityField/);
+  assert.match(createSlice, /authField/);
+  // Defaults are the first options: goal kind, normal priority, L1 auth, no group.
+  assert.match(app, /el\('option', \{ value: 'goal' \}/);
+  assert.match(app, /el\('option', \{ value: 'normal' \}/);
+  assert.match(app, /el\('option', \{ value: 'L1' \}/);
+  assert.match(app, /id: 'create-group-settings-btn'/);
+  assert.match(app, /id: 'create-group-qualification'/);
+  // Detail first screen: assignee, progress, last updated, remaining, then permission actions.
+  const detailSlice = app.slice(app.indexOf('detail-first-grid'), app.indexOf('detail-more-info-details', app.indexOf('detail-first-grid')));
+  assert.match(detailSlice, /detail\.progress/);
+  assert.match(detailSlice, /detail\.remaining/);
+  assert.match(app, /id: 'detail-more-info-details', dataset: \{ draftKey: 'detail-more-info' \}/);
+  assert.match(app, /id: 'detail-governance-details', dataset: \{ draftKey: 'detail-group-governance' \}/);
+  assert.match(app, /id: 'detail-open-governance'/);
+  assert.match(app, /detail\.openGovernance/);
+  assert.match(app, /detail\.moreInfo/);
+  // Cancel is secondary (More information), clear-gates explanation is folded, L1 default hides level guide.
+  assert.match(app, /secondaryCancel = cancelButton\(\)/);
+  assert.match(app, /moreInfoBody\.appendChild.*secondaryCancel/s);
+  assert.match(app, /id: 'detail-gates-details', dataset: \{ draftKey: 'detail-gates' \}/);
+  assert.match(app, /levelGuide\.id = 'create-level-guide'/);
+  assert.match(app, /function syncLevelGuideVisibility\(\)/);
+  assert.match(app, /authSelect\.value !== 'L1'/);
+  // Empty columns are skipped so single tasks need no horizontal scroll.
+  assert.match(app, /if \(columnTasks\.length === 0\) continue;/);
 });

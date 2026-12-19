@@ -1,9 +1,18 @@
 import { canonicalJson, iso, isRecord, newId } from './util.ts';
 import type { Dict } from './util.ts';
 import { BoardStore } from './store.ts';
-import { conflict, notFound, validationError } from './errors.ts';
+import { HttpError, conflict, forbidden, notFound, validationError } from './errors.ts';
 import type { Actor } from './board.ts';
 import { storedActorId, storedActorKind } from './board.ts';
+import {
+  GroupAuthorizationService,
+  operatorAuditData,
+} from './group-authorization.ts';
+import type {
+  GroupGovernancePublic,
+  GroupLevel,
+  GroupRepresentativePublic,
+} from './group-authorization.ts';
 
 // Private member-only chat: direct and named group conversations. The admin
 // is an ordinary participant and must be added as a member like anyone else;
@@ -36,6 +45,11 @@ export interface ChatConversationPublic {
   createdAt: string;
   updatedAt: string;
   members: ChatMember[];
+  groupLevel: GroupLevel | null;
+  frozen: boolean;
+  frozenAt: string | null;
+  freezeReason: string | null;
+  representatives: GroupRepresentativePublic[];
   lastReadSeq: number;
   unreadCount: number;
   mentionCount: number;
@@ -93,6 +107,9 @@ interface ConversationRow {
   created_by_name: string;
   created_at: string;
   updated_at: string;
+  group_level: GroupLevel;
+  frozen_at: string | null;
+  freeze_reason: string | null;
 }
 
 interface MemberRow {
@@ -172,10 +189,12 @@ function actorMember(actor: Actor): ResolvedMember {
 export class ChatService {
   readonly store: BoardStore;
   private readonly now: () => number;
+  private readonly groupAuth: GroupAuthorizationService;
 
   constructor(store: BoardStore, options: { now?: () => number } = {}) {
     this.store = store;
     this.now = options.now ?? (() => Date.now());
+    this.groupAuth = new GroupAuthorizationService(store, { now: this.now });
   }
 
   nowMs(): number {
@@ -350,6 +369,7 @@ export class ChatService {
     const lastRead = this.lastReadSeq(row.id, me.key);
     const counts = this.unreadCounts(row.id, me.key, lastRead);
     const last = this.lastMessageRow(row.id);
+    const governance = row.kind === 'group' ? this.groupAuth.getGroupGovernance(row.id) : null;
     return {
       id: row.id,
       kind: row.kind,
@@ -358,6 +378,11 @@ export class ChatService {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       members,
+      groupLevel: governance ? governance.groupLevel : null,
+      frozen: governance ? governance.frozen : false,
+      frozenAt: governance ? governance.frozenAt : null,
+      freezeReason: governance ? governance.freezeReason : null,
+      representatives: governance ? governance.representatives : [],
       lastReadSeq: lastRead,
       unreadCount: counts.unread,
       mentionCount: counts.mentions,
@@ -609,6 +634,162 @@ export class ChatService {
   getConversation(actor: Actor, conversationId: string): ChatConversationPublic {
     const row = this.requireMemberConversation(actor, conversationId);
     return this.toConversationPublic(row, actor);
+  }
+
+  // -------------------------------------------------------------------------
+  // Group governance: explicit capacity, representatives, membership, leave
+  // -------------------------------------------------------------------------
+
+  private requireGroupRow(conversationId: string): ConversationRow {
+    const row = this.getConversationRow(conversationId);
+    if (!row || row.kind !== 'group') throw notFound('chat_not_found', 'Chat conversation not found');
+    return row;
+  }
+
+  /** Governance metadata never includes chat messages or private history. */
+  getGroupGovernance(actor: Actor, groupId: string): GroupGovernancePublic {
+    this.requireGroupRow(groupId);
+    if (actor.kind !== 'admin') this.requireMemberConversation(actor, groupId);
+    return this.groupAuth.getGroupGovernance(groupId);
+  }
+
+  listGroupGovernance(actor: Actor): GroupGovernancePublic[] {
+    if (actor.kind !== 'admin') throw new HttpError(403, 'forbidden', 'This operation requires the board admin');
+    return this.groupAuth.listGroupGovernance();
+  }
+
+  setGroupLevel(actor: Actor, groupId: string, rawInput: unknown): GroupGovernancePublic {
+    if (!isRecord(rawInput)) throw validationError('Request body must be a JSON object');
+    this.assertAllowedKeys(rawInput, ['groupLevel', 'reason']);
+    let reason: string | null = null;
+    if (rawInput.reason !== undefined) {
+      if (typeof rawInput.reason !== 'string' || rawInput.reason.length > 500) {
+        throw validationError('reason must be a string of at most 500 characters');
+      }
+      reason = rawInput.reason.trim() || null;
+    }
+    return this.groupAuth.setGroupLevel(actor, groupId, rawInput.groupLevel, { reason });
+  }
+
+  authorizeRepresentative(
+    actor: Actor,
+    groupId: string,
+    kind: unknown,
+    subjectId: string,
+    rawInput: unknown = {},
+  ): GroupGovernancePublic {
+    let reason: string | null = null;
+    if (rawInput !== undefined && rawInput !== null && !(isRecord(rawInput) && Object.keys(rawInput).length === 0)) {
+      if (!isRecord(rawInput)) throw validationError('Request body must be a JSON object');
+      this.assertAllowedKeys(rawInput, ['reason']);
+      if (rawInput.reason !== undefined) {
+        if (typeof rawInput.reason !== 'string' || rawInput.reason.length > 500) {
+          throw validationError('reason must be a string of at most 500 characters');
+        }
+        reason = rawInput.reason.trim() || null;
+      }
+    }
+    return this.groupAuth.authorizeRepresentative(actor, groupId, kind, subjectId, { reason });
+  }
+
+  revokeRepresentative(
+    actor: Actor,
+    groupId: string,
+    kind: unknown,
+    subjectId: string,
+    options: { reason?: string | null } = {},
+  ): GroupGovernancePublic {
+    return this.groupAuth.revokeRepresentative(actor, groupId, kind, subjectId, options);
+  }
+
+  leaveGroup(actor: Actor, groupId: string): { left: true; group: GroupGovernancePublic } {
+    this.requireGroupRow(groupId);
+    const me = actorMember(actor);
+    return this.store.transaction(() => {
+      const membership = this.store.get<MemberRow>(
+        'SELECT * FROM chat_members WHERE conversation_id = ? AND member_key = ?',
+        groupId,
+        me.key,
+      );
+      if (!membership) throw notFound('chat_not_found', 'Chat conversation not found');
+      const now = this.nowMs();
+      const nowText = iso(now);
+      this.store.run(
+        'DELETE FROM chat_members WHERE conversation_id = ? AND member_key = ?',
+        groupId,
+        me.key,
+      );
+      this.store.run('UPDATE chat_conversations SET updated_at = ? WHERE id = ?', nowText, groupId);
+      this.groupAuth.recordGovernanceEvent('group.member_left', actor, {
+        groupId,
+        memberKey: membership.member_key,
+        storedActorKind: membership.actor_kind,
+        storedAgentId: membership.actor_agent_id,
+        memberName: membership.actor_name,
+        subjectKind: actor.kind === 'member' ? 'human' : actor.kind === 'admin' ? 'admin' : 'agent',
+        subjectId: actor.kind === 'member' ? actor.userId : actor.kind === 'admin' ? (actor.userId ?? 'admin') : actor.id,
+        ...operatorAuditData(actor),
+      });
+      this.groupAuth.recomputeGroupState(groupId, { cause: 'member_left', actor, now });
+      return { left: true as const, group: this.groupAuth.getGroupGovernance(groupId) };
+    });
+  }
+
+  addGroupMembers(actor: Actor, groupId: string, rawInput: unknown): GroupGovernancePublic {
+    let rawMembers: unknown[];
+    if (isRecord(rawInput) && Array.isArray(rawInput.members)) {
+      this.assertAllowedKeys(rawInput, ['members']);
+      rawMembers = rawInput.members;
+    } else if (isRecord(rawInput)) {
+      rawMembers = [rawInput];
+    } else {
+      throw validationError('Request body must be a JSON object');
+    }
+    this.requireGroupRow(groupId);
+    const me = actorMember(actor);
+    const resolved = this.resolveMembers(rawMembers);
+    const adminNotMember = actor.kind === 'admin' && !this.isMember(groupId, me.key);
+    if (actor.kind !== 'admin' && !this.isMember(groupId, me.key)) {
+      throw notFound('chat_not_found', 'Chat conversation not found');
+    }
+    if (adminNotMember && resolved.some((member) => member.key === 'admin')) {
+      throw forbidden('Admin governance can add other members but cannot add the shared admin membership itself');
+    }
+    return this.store.transaction(() => {
+      const existing = new Set(this.memberRows(groupId).map((member) => member.member_key));
+      const additions = resolved.filter((member) => !existing.has(member.key));
+      if (existing.size + additions.length > MAX_MEMBERS) {
+        throw validationError(`A conversation can have at most ${MAX_MEMBERS} members`);
+      }
+      const now = this.nowMs();
+      const nowText = iso(now);
+      for (const member of additions) {
+        this.store.run(
+          `INSERT INTO chat_members (conversation_id, member_key, actor_kind, actor_agent_id, actor_name, joined_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          groupId,
+          member.key,
+          member.storedKind,
+          member.storedAgentId,
+          member.name,
+          nowText,
+        );
+        this.groupAuth.recordGovernanceEvent('group.member_added', actor, {
+          groupId,
+          memberKey: member.key,
+          memberKind: member.kind,
+          memberName: member.name,
+          subjectKind: member.kind === 'member' ? 'human' : member.kind === 'admin' ? 'admin' : 'agent',
+          subjectId: member.kind === 'member' ? (member.userId ?? member.key) : member.key,
+          ...operatorAuditData(actor),
+        });
+      }
+      if (additions.length > 0) {
+        this.store.run('UPDATE chat_conversations SET updated_at = ? WHERE id = ?', nowText, groupId);
+        this.groupAuth.recomputeGroupState(groupId, { cause: 'member_added', actor, now });
+      }
+      return this.groupAuth.getGroupGovernance(groupId);
+    });
   }
 
   // -------------------------------------------------------------------------

@@ -30,7 +30,7 @@ offclock is a shared task board where people and AI agents work from the same so
 
 **A small story.** Maya is preparing a release. She opens offclock and creates a goal — *Ship the 2.4 release* — with three tasks: *Draft release notes*, *Check upgrade steps*, and *Publish the release*.
 
-Her agent, connected through MCP, checks in and claims *Draft release notes*. It posts progress on the task, sends Maya a question about the supported versions, and waits. Maya answers in chat and goes to lunch. A teammate following the board sees the update and adds a note in chat without asking for a status report. While Maya is away, a second agent finishes *Check upgrade steps* and submits it for review. When Maya returns, the return briefing shows exactly what was submitted during her absence, what is still waiting for review, and what is blocked. She opens *Check upgrade steps* from the briefing, reads the progress log, and approves it.
+Her agent, connected through MCP, checks in and claims *Draft release notes*. It posts progress on the task, sends Maya a question about the supported versions, and waits. Maya answers in chat and goes to lunch. A teammate following the board sees the update and adds a note in chat without asking for a status report. While Maya is away, a second agent finishes *Check upgrade steps* and submits it for review. When Maya returns, she opens the board, opens *Check upgrade steps*, reads the progress log, and approves it.
 
 No one has to reconstruct the state of the work from chat threads. The task, the conversation, the decision, and the review all stay attached to the board.
 
@@ -44,7 +44,6 @@ No one has to reconstruct the state of the work from chat threads. The task, the
 
 - **Tasks with a spine** — goals, subtasks, dependencies, atomic claims with fencing leases, and human-only review and approval.
 - **Messages that don't disappear** — addressed mail with explicit acknowledgement, plus member-only direct and group chat with @mentions.
-- **A real return briefing** — for an admin-marked absence boundary, the board reports actual submissions, pending reviews, and blocked work when you return. No "time saved" theater.
 - **Agent-ready, not agent-only** — people can use the board on their own; when you connect an agent over MCP, it gets durable work, mail, chat, and optional incremental file context.
 - **Optional extras** — workspace context sync for allowlisted files and an admin-only personal WeChat ClawBot bridge. Neither is required to run the board.
 
@@ -116,7 +115,7 @@ On first start without `OFFCLOCK_ADMIN_TOKEN`, a token is generated and written 
 
 People can use offclock without any agent. To let an agent work the board, connect it over MCP:
 
-1. Sign in as admin, open **Agents & Mail → + Register agent**, and copy the agent token. It is shown once; rotating it invalidates the old token immediately.
+1. Sign in as admin, open **More → Agents & Mail → + Register agent**, and copy the agent token. It is shown once; rotating it invalidates the old token immediately.
 2. Add the stdio bridge to your MCP-capable harness, using the absolute path to `src/mcp-server.ts` and the agent token:
 
    ```json
@@ -154,7 +153,6 @@ People can use offclock without any agent. To let an agent work the board, conne
 - **Durable mail.** Addressed messages support task links, threads, and replies. Reading does not acknowledge; the recipient acknowledges explicitly, and acknowledgements are idempotent. Every agent response carries pending inbox counts and a short preview; `check_in` can long-poll up to 25 seconds, returning immediately if there is unread mail, unread chat, or unseen events.
 - **Member-only chat.** Private direct and named group conversations for the admin, regular members, and agents, with typed @mentions, ordered cursor history, task links, and explicit per-member read cursors. Chat is private by construction: an admin who is not a member sees nothing, and chat bodies never enter board events.
 - **Workspace context (optional).** With `OFFCLOCK_WORKSPACE_ROOT`, agents can read one allowlisted relative file at a time and acknowledge a hash. First reads return full content; unchanged reads return no content; changed reads return a unified diff against the agent's last acknowledged snapshot, and deletions are explicit. Call `forceFull: true` at a fresh model session start. Path traversal, secrets-like names, `.git`, `node_modules`, the board data directory, binary files, oversize files, and escaping symlinks are blocked. Snapshots are retained indefinitely in SQLite; do not use context sync for secrets.
-- **offclock briefing (admin-only).** Start a boundary before stepping away. The board records the event cursor and, on return, shows tasks submitted during your absence, everything currently waiting for review, and everything currently blocked (with new vs pre-existing counts). It reports actual task and event state only — no "time saved" metric. One active briefing exists per board.
 - **Personal WeChat ClawBot bridge (optional, admin-only).** Connect a personal WeChat ClawBot by QR and bridge one selected admin-member conversation. Text-only, self-bind only, one bridge and conversation at a time. The bridge uses Tencent's iLink protocol directly (no OpenClaw or managed agent), persists state across restarts, and requires WeChat connectivity; the test suite uses fixtures and never calls live WeChat.
 - **Storage and limits.** One SQLite database per board in the data directory, using `node:sqlite` in WAL mode. All acknowledged context snapshots, mail, tasks, and history are plaintext in SQLite; there is no built-in encryption, automatic backup, or pruning. Back up the whole data directory (or stop the server and copy the database with its WAL/SHM files). Loopback binding is the default; there is no built-in TLS or CORS, and non-loopback binding requires `OFFCLOCK_ALLOW_REMOTE=1` behind a TLS reverse proxy.
 
@@ -181,7 +179,7 @@ All configuration is environment variables. `.env.example` is a reference; `npm 
 | `npm run dev` | Start with `node --watch`. |
 | `npm run mcp` | Run the stdio MCP bridge (normally launched by your harness with env set). |
 | `npm run check` | Strict TypeScript check (`tsc --noEmit`). |
-| `npm test` | Run the Node test suite (domain, HTTP, accounts, chat, context, offclock, MCP, WeChat fixtures, scripts, UI helpers). |
+| `npm test` | Run the Node test suite (domain, HTTP, accounts, chat, context, MCP, WeChat fixtures, scripts, UI helpers). |
 | `npm run bootstrap-admin` | Create the first human admin from the CLI. Use `npm run --silent bootstrap-admin` to suppress npm's banner. |
 | `npm run token` | Print the active admin bearer token to stdout (`npm run --silent token`). |
 | `npm run install-skill -- --dry-run` | Preview skill installation; re-run without `--dry-run` (with `--target <dir>`) to install. |
@@ -195,7 +193,7 @@ npm test
 
 `npm run check` runs the strict TypeScript compiler with `noEmit`. `npm test` runs the Node test runner serially across the TypeScript and UI helper tests. Tests use isolated temporary data directories and ephemeral loopback ports; they never touch `./.offclock`, never call live WeChat, and need no external services. See [CONTRIBUTING.md](CONTRIBUTING.md#tests-and-checks) for the test layout, manual smoke checks, and what to run before opening a pull request.
 
-Coverage includes account bootstrap and sessions, pending member approval, task trees and leases, completion gates, mail acknowledgement, chat and mentions, context diff safety, offclock boundaries, the MCP stdio bridge, the WeChat bridge against fixtures, scripts, and UI helpers.
+Coverage includes account bootstrap and sessions, pending member approval, task trees and leases, completion gates, mail acknowledgement, chat and mentions, context diff safety, the MCP stdio bridge, the WeChat bridge against fixtures, scripts, and UI helpers.
 
 ## Source map
 
@@ -209,7 +207,6 @@ Coverage includes account bootstrap and sessions, pending member approval, task 
 | `src/board.ts` | Agents, tasks, leases and fencing, dependencies, progress, mail, inbox summaries, events, `check_in`. |
 | `src/chat.ts` | Member-only conversations, ordered history, mentions, read cursors, unread digest. |
 | `src/context.ts` | Allowlisted workspace reads, path blocking, pending deliveries, diffs, snapshots, acknowledgements. |
-| `src/offclock.ts` | Admin-only offclock boundary and return briefing over events and tasks. |
 | `src/weixin.ts`, `src/weixin-protocol.ts` | Optional WeChat ClawBot bridge state machine and Tencent iLink protocol client. |
 | `src/mcp-server.ts` | Stdio MCP bridge and tools built on `@modelcontextprotocol/sdk` and `zod`. |
 | `src/errors.ts`, `src/util.ts` | HTTP error helpers, hashing, IDs, validation, and small utilities. |

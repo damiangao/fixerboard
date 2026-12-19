@@ -94,12 +94,49 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at TEXT NOT NULL,
   submitted_at TEXT,
   completed_at TEXT,
-  completed_by_name TEXT
+  completed_by_name TEXT,
+  -- V2 authorization slice: authorization is independent of priority.
+  -- L1 preserves legacy behavior; L2 keeps legacy in-flight moves with
+  -- human-owned completion decisions; L3 separates formal status from
+  -- agent execution reports. Old rows and unspecified creations use L1.
+  authorization_level TEXT NOT NULL DEFAULT 'L1' CHECK (authorization_level IN ('L1', 'L2', 'L3')),
+  responsible_group_id TEXT REFERENCES chat_conversations(id) ON DELETE SET NULL,
+  remaining_work TEXT NOT NULL DEFAULT '',
+  resource_refs TEXT NOT NULL DEFAULT '[]',
+  deadline_at INTEGER,
+  executor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  executor_name TEXT,
+  -- V2 group authorization: freeze state is independent of formal status.
+  -- Clearing these fields never rewrites progress, deadline, resources, or
+  -- history; execution_paused marks L1/L2 work interrupted by a freeze so a
+  -- fresh claim can resume the preserved in_progress/blocked status.
+  frozen_at TEXT,
+  freeze_reason TEXT,
+  execution_paused INTEGER NOT NULL DEFAULT 0 CHECK (execution_paused IN (0, 1)),
+  -- Latest review-to-open return reason (changes requested). It is set on
+  -- return and cleared when the task is resubmitted for review or closed,
+  -- so a later round never presents an earlier reason as its own; the
+  -- durable history lives in task_progress (kind='return') and events.
+  changes_requested_reason TEXT,
+  changes_requested_at TEXT,
+  changes_requested_by_name TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(assignee_agent_id);
+
+CREATE TABLE IF NOT EXISTS task_lease_alerts (
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  lease_generation INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT 'expired',
+  previous_assignee_agent_id TEXT,
+  previous_assignee_name TEXT,
+  previous_executor_user_id TEXT,
+  previous_executor_name TEXT,
+  PRIMARY KEY (task_id, lease_generation)
+);
 
 CREATE TABLE IF NOT EXISTS task_dependencies (
   task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -119,6 +156,9 @@ CREATE TABLE IF NOT EXISTS task_progress (
   actor_name TEXT NOT NULL,
   message TEXT NOT NULL,
   progress INTEGER,
+  -- 'note' entries are execution reports; 'return' entries carry the
+  -- reason a review task was sent back for changes.
+  kind TEXT NOT NULL DEFAULT 'note' CHECK (kind IN ('note', 'return')),
   created_at TEXT NOT NULL
 );
 
@@ -219,7 +259,11 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
   created_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
   created_by_name TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  -- V2 group authorization capacity (G1/G2/G3) and independent freeze marker.
+  group_level TEXT NOT NULL DEFAULT 'G1' CHECK (group_level IN ('G1', 'G2', 'G3')),
+  frozen_at TEXT,
+  freeze_reason TEXT
 );
 
 CREATE TABLE IF NOT EXISTS chat_members (
@@ -269,6 +313,21 @@ CREATE TABLE IF NOT EXISTS chat_reads (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (conversation_id, member_key)
 );
+
+-- Explicit representative authorization is independent of chat membership.
+-- Leaving a group keeps the record; rejoining re-activates it if still active
+-- and unrevoked. Revocation deletes the record and must be re-authorized.
+CREATE TABLE IF NOT EXISTS group_representatives (
+  conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+  subject_kind TEXT NOT NULL CHECK (subject_kind IN ('human', 'agent')),
+  subject_id TEXT NOT NULL,
+  authorized_at TEXT NOT NULL,
+  authorized_by_user_id TEXT,
+  authorized_by_name TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, subject_kind, subject_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_representatives_subject ON group_representatives(subject_kind, subject_id);
 
 CREATE TABLE IF NOT EXISTS weixin_bridge (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -349,6 +408,8 @@ export class BoardStore {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
       this.db.exec(SCHEMA_SQL);
       this.migrateUsersPendingStatus();
+      this.migrateTaskAuthorization();
+      this.migrateGroupAuthorization();
       this.ensureWorkspaceRow(workspace);
     } catch (error) {
       try {
@@ -452,6 +513,231 @@ export class BoardStore {
     } finally {
       this.db.exec('PRAGMA foreign_keys = ON');
     }
+  }
+
+  /**
+   * Idempotent upgrade for databases created before the authorization slice.
+   * CREATE TABLE IF NOT EXISTS never adds columns to an existing tasks table,
+   * so missing columns are appended explicitly. New indexes are created only
+   * after the columns exist; reopening a migrated database is a no-op.
+   */
+  private migrateTaskAuthorization(): void {
+    const columns = this.db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>;
+    const existing = new Set(columns.map((column) => column.name));
+    const additions: Array<[string, string]> = [
+      [
+        'authorization_level',
+        "ALTER TABLE tasks ADD COLUMN authorization_level TEXT NOT NULL DEFAULT 'L1' CHECK (authorization_level IN ('L1', 'L2', 'L3'))",
+      ],
+      ['responsible_group_id', 'ALTER TABLE tasks ADD COLUMN responsible_group_id TEXT REFERENCES chat_conversations(id) ON DELETE SET NULL'],
+      ['remaining_work', "ALTER TABLE tasks ADD COLUMN remaining_work TEXT NOT NULL DEFAULT ''"],
+      ['resource_refs', "ALTER TABLE tasks ADD COLUMN resource_refs TEXT NOT NULL DEFAULT '[]'"],
+      ['deadline_at', 'ALTER TABLE tasks ADD COLUMN deadline_at INTEGER'],
+      ['executor_user_id', 'ALTER TABLE tasks ADD COLUMN executor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL'],
+      ['executor_name', 'ALTER TABLE tasks ADD COLUMN executor_name TEXT'],
+      ['changes_requested_reason', 'ALTER TABLE tasks ADD COLUMN changes_requested_reason TEXT'],
+      ['changes_requested_at', 'ALTER TABLE tasks ADD COLUMN changes_requested_at TEXT'],
+      ['changes_requested_by_name', 'ALTER TABLE tasks ADD COLUMN changes_requested_by_name TEXT'],
+    ];
+    for (const [name, sql] of additions) {
+      if (existing.has(name)) continue;
+      this.db.exec(sql);
+    }
+    this.db.exec(
+      'CREATE TABLE IF NOT EXISTS task_lease_alerts (task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, lease_generation INTEGER NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (task_id, lease_generation)); CREATE INDEX IF NOT EXISTS idx_tasks_authorization_level ON tasks(authorization_level); CREATE INDEX IF NOT EXISTS idx_tasks_responsible_group ON tasks(responsible_group_id); CREATE INDEX IF NOT EXISTS idx_tasks_executor_user ON tasks(executor_user_id);',
+    );
+    // Return reasons are ordinary progress-log rows with kind='return';
+    // older rows keep the 'note' default.
+    const progressColumns = new Set(
+      (this.db.prepare('PRAGMA table_info(task_progress)').all() as Array<{ name: string }>).map((column) => column.name),
+    );
+    if (!progressColumns.has('kind')) {
+      this.db.exec(
+        "ALTER TABLE task_progress ADD COLUMN kind TEXT NOT NULL DEFAULT 'note' CHECK (kind IN ('note', 'return'))",
+      );
+    }
+  }
+
+  /**
+   * Idempotent upgrade for V2 group capacity, representative authorization,
+   * and independent freeze markers. Existing groups conservatively default
+   * to G1 without inferring authority from members, creators, or admin
+   * identities. One data pass freezes existing non-terminal tasks whose
+   * level exceeds their group capacity; a settings marker makes reopening
+   * the database a no-op (no duplicate events, generation changes, or lease
+   * churn). Fresh databases also receive the marker on first open.
+   */
+  private migrateGroupAuthorization(): void {
+    const taskColumns = new Set(
+      (this.db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>).map((column) => column.name),
+    );
+    const taskAdditions: Array<[string, string]> = [
+      ['frozen_at', 'ALTER TABLE tasks ADD COLUMN frozen_at TEXT'],
+      ['freeze_reason', 'ALTER TABLE tasks ADD COLUMN freeze_reason TEXT'],
+      [
+        'execution_paused',
+        'ALTER TABLE tasks ADD COLUMN execution_paused INTEGER NOT NULL DEFAULT 0 CHECK (execution_paused IN (0, 1))',
+      ],
+    ];
+    for (const [name, sql] of taskAdditions) {
+      if (!taskColumns.has(name)) this.db.exec(sql);
+    }
+
+    const conversationColumns = new Set(
+      (this.db.prepare('PRAGMA table_info(chat_conversations)').all() as Array<{ name: string }>).map((column) => column.name),
+    );
+    const conversationAdditions: Array<[string, string]> = [
+      [
+        'group_level',
+        "ALTER TABLE chat_conversations ADD COLUMN group_level TEXT NOT NULL DEFAULT 'G1' CHECK (group_level IN ('G1', 'G2', 'G3'))",
+      ],
+      ['frozen_at', 'ALTER TABLE chat_conversations ADD COLUMN frozen_at TEXT'],
+      ['freeze_reason', 'ALTER TABLE chat_conversations ADD COLUMN freeze_reason TEXT'],
+    ];
+    for (const [name, sql] of conversationAdditions) {
+      if (!conversationColumns.has(name)) this.db.exec(sql);
+    }
+
+    const alertColumns = new Set(
+      (this.db.prepare('PRAGMA table_info(task_lease_alerts)').all() as Array<{ name: string }>).map((column) => column.name),
+    );
+    const alertAdditions: Array<[string, string]> = [
+      ['reason', "ALTER TABLE task_lease_alerts ADD COLUMN reason TEXT NOT NULL DEFAULT 'expired'"],
+      ['previous_assignee_agent_id', 'ALTER TABLE task_lease_alerts ADD COLUMN previous_assignee_agent_id TEXT'],
+      ['previous_assignee_name', 'ALTER TABLE task_lease_alerts ADD COLUMN previous_assignee_name TEXT'],
+      ['previous_executor_user_id', 'ALTER TABLE task_lease_alerts ADD COLUMN previous_executor_user_id TEXT'],
+      ['previous_executor_name', 'ALTER TABLE task_lease_alerts ADD COLUMN previous_executor_name TEXT'],
+    ];
+    for (const [name, sql] of alertAdditions) {
+      if (!alertColumns.has(name)) this.db.exec(sql);
+    }
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS group_representatives (
+        conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+        subject_kind TEXT NOT NULL CHECK (subject_kind IN ('human', 'agent')),
+        subject_id TEXT NOT NULL,
+        authorized_at TEXT NOT NULL,
+        authorized_by_user_id TEXT,
+        authorized_by_name TEXT NOT NULL,
+        PRIMARY KEY (conversation_id, subject_kind, subject_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_group_representatives_subject ON group_representatives(subject_kind, subject_id);
+    `);
+
+    const markerKey = 'migration.group_authorization_v1';
+    if (this.get<{ value: string }>('SELECT value FROM settings WHERE key = ?', markerKey)) return;
+
+    this.transaction(() => {
+      const nowText = new Date().toISOString();
+      const rows = this.all<{
+        id: string;
+        status: string;
+        authorization_level: string;
+        responsible_group_id: string | null;
+        group_level: string;
+        assignee_agent_id: string | null;
+        assignee_name: string | null;
+        claimed_at: string | null;
+        lease_expires_at: number | null;
+        lease_seconds: number | null;
+        lease_token: string | null;
+        lease_generation: number;
+        executor_user_id: string | null;
+        executor_name: string | null;
+        execution_paused: number;
+      }>(
+        `SELECT t.id, t.status, t.authorization_level, t.responsible_group_id,
+                c.group_level, t.assignee_agent_id, a.name AS assignee_name,
+                t.claimed_at, t.lease_expires_at, t.lease_seconds, t.lease_token,
+                t.lease_generation, t.executor_user_id, t.executor_name, t.execution_paused
+         FROM tasks t
+         JOIN chat_conversations c ON c.id = t.responsible_group_id
+         LEFT JOIN agents a ON a.id = t.assignee_agent_id
+         WHERE t.status NOT IN ('done', 'cancelled')
+           AND t.responsible_group_id IS NOT NULL
+           AND t.frozen_at IS NULL
+           AND (CASE c.group_level WHEN 'G3' THEN 3 WHEN 'G2' THEN 2 ELSE 1 END)
+             < (CASE t.authorization_level WHEN 'L3' THEN 3 WHEN 'L2' THEN 2 ELSE 1 END)`,
+      );
+      for (const row of rows) {
+        const l3 = row.authorization_level === 'L3';
+        const hasLease = row.lease_token !== null || row.lease_expires_at !== null;
+        const hasExecutor = row.executor_user_id !== null;
+        let executionPaused = Number(row.execution_paused) === 1;
+        if (l3 && (hasLease || hasExecutor) && row.lease_generation > 0) {
+          this.run(
+            `INSERT INTO task_lease_alerts (
+               task_id, lease_generation, created_at, reason,
+               previous_assignee_agent_id, previous_assignee_name,
+               previous_executor_user_id, previous_executor_name
+             ) VALUES (?, ?, ?, 'migrated_freeze', ?, ?, ?, ?)
+             ON CONFLICT(task_id, lease_generation) DO UPDATE SET
+               reason = CASE WHEN task_lease_alerts.reason = 'expired' THEN task_lease_alerts.reason ELSE 'migrated_freeze' END`,
+            row.id,
+            row.lease_generation,
+            nowText,
+            row.assignee_agent_id,
+            row.assignee_name,
+            row.executor_user_id,
+            row.executor_name,
+          );
+        }
+        if (l3) {
+          if (hasLease || hasExecutor) {
+            this.run(
+              `UPDATE tasks SET assignee_agent_id = NULL, claimed_at = NULL, lease_expires_at = NULL,
+                 lease_seconds = NULL, lease_token = NULL, executor_user_id = NULL, executor_name = NULL
+               WHERE id = ?`,
+              row.id,
+            );
+          }
+        } else if (hasLease) {
+          if (row.status === 'in_progress' || row.status === 'blocked') executionPaused = true;
+          this.run(
+            `UPDATE tasks SET assignee_agent_id = NULL, claimed_at = NULL, lease_expires_at = NULL,
+               lease_seconds = NULL, lease_token = NULL
+             WHERE id = ?`,
+            row.id,
+          );
+        }
+        this.run(
+          `UPDATE tasks SET frozen_at = ?, freeze_reason = 'group_level_below_task', execution_paused = ?, updated_at = ?
+           WHERE id = ? AND frozen_at IS NULL`,
+          nowText,
+          executionPaused ? 1 : 0,
+          nowText,
+          row.id,
+        );
+        const data = {
+          reason: 'group_level_below_task',
+          triggeredBy: 'migration',
+          sourceGroupId: row.responsible_group_id,
+          groupLevel: row.group_level,
+          authorizationLevel: row.authorization_level,
+          formalStatus: row.status,
+          previousAssigneeAgentId: row.assignee_agent_id,
+          previousAssigneeName: row.assignee_name,
+          previousExecutorUserId: row.executor_user_id,
+          previousExecutorName: row.executor_name,
+          leaseGeneration: row.lease_generation,
+          executionPaused,
+          migrated: true,
+          operatorKind: 'system',
+          operatorUserId: null,
+          operatorAgentId: null,
+          operatorName: 'system',
+        };
+        this.run(
+          `INSERT INTO events (type, visibility, actor_kind, actor_agent_id, actor_name, task_id, message_id, related_agent_id, data_json, created_at)
+           VALUES ('task.frozen', 'board', 'system', NULL, 'system', ?, NULL, NULL, ?, ?)`,
+          row.id,
+          JSON.stringify(data),
+          nowText,
+        );
+      }
+      this.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', markerKey, nowText);
+    });
   }
 
   transaction<T>(fn: () => T): T {
