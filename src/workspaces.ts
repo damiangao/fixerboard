@@ -6,7 +6,6 @@ import { BoardService } from './board.ts';
 import { ChatService } from './chat.ts';
 import { ContextService } from './context.ts';
 import { conflict } from './errors.ts';
-import { OffclockService } from './offclock.ts';
 import {
   BoardStore,
   DEFAULT_WORKSPACE_ID,
@@ -36,7 +35,6 @@ export interface WorkspaceRuntime {
   board: BoardService;
   chat: ChatService;
   accounts: AccountService;
-  offclock: OffclockService;
   context: ContextService;
   weixin: WeixinBridgeService;
 }
@@ -223,7 +221,6 @@ export function createWorkspaceRuntime(
     });
     const chat = new ChatService(store, { now });
     board.setChatSummaryProvider((agentId, nowMs) => chat.getChatSummary(agentId, nowMs));
-    const offclock = new OffclockService(store, board, { now });
     const context = new ContextService(store, {
       workspaceRoot: params.workspaceRoot,
       dataDir: params.dataDir,
@@ -234,7 +231,7 @@ export function createWorkspaceRuntime(
       now,
       ...(params.weixin ?? {}),
     });
-    return { meta, store, board, chat, accounts, offclock, context, weixin };
+    return { meta, store, board, chat, accounts, context, weixin };
   } catch (error) {
     store.close();
     throw error;

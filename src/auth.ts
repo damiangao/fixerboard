@@ -4,6 +4,7 @@ import { randomBytes, scrypt as scryptCallback, scryptSync, timingSafeEqual } fr
 import type { Actor, AdminActor, MemberActor } from './board.ts';
 import { HttpError, conflict, forbidden, notFound, validationError } from './errors.ts';
 import type { BoardStore } from './store.ts';
+import { GroupAuthorizationService, operatorAuditData } from './group-authorization.ts';
 import { isRecord, iso, newId, randomToken, sha256Hex } from './util.ts';
 
 export const ADMIN_TOKEN_FILE = 'admin-token';
@@ -247,6 +248,7 @@ export interface PublicMember {
 
 export interface PublicSession {
   id: string;
+  userId: string;
   username: string;
   role: 'admin' | 'member';
   rememberMe: boolean;
@@ -308,6 +310,7 @@ function publicMemberFromRow(row: UserRow): PublicMember {
 function publicSessionFromRow(row: SessionJoinRow): PublicSession {
   return {
     id: row.id,
+    userId: row.user_id,
     username: row.username,
     role: row.role,
     rememberMe: Number(row.remember) === 1,
@@ -316,8 +319,10 @@ function publicSessionFromRow(row: SessionJoinRow): PublicSession {
   };
 }
 
-function makeAdminActor(): AdminActor {
-  return { kind: 'admin', id: 'admin', name: 'admin', role: 'admin' };
+function makeAdminActor(userId?: string): AdminActor {
+  return userId
+    ? { kind: 'admin', id: 'admin', name: 'admin', role: 'admin', userId }
+    : { kind: 'admin', id: 'admin', name: 'admin', role: 'admin' };
 }
 
 function invalidCredentials(): HttpError {
@@ -380,7 +385,10 @@ export class AccountService {
   }
 
   private actorForUser(user: Pick<UserRow, 'id' | 'username' | 'role' | 'actor_agent_id'>): Actor | null {
-    if (user.role === 'admin') return makeAdminActor();
+    // Session admins keep the legacy admin actor name for compatibility but
+    // carry the trusted userId so L3 human-only gates can distinguish a
+    // signed-in person from the bearer admin credential.
+    if (user.role === 'admin') return makeAdminActor(user.id);
     if (!user.actor_agent_id) return null;
     const member: MemberActor = {
       kind: 'member',
@@ -634,6 +642,47 @@ export class AccountService {
     return publicMemberFromRow(row);
   }
 
+  /**
+   * Disable an active regular member account, revoke all of its sessions, and
+   * atomically recompute every group where it was an authorized human
+   * representative. Losing the last effective human freezes high-level
+   * groups and their unfinished tasks immediately.
+   */
+  disableMember(actor: Actor, userId: string): PublicMember {
+    this.requireAdmin(actor);
+    if (typeof userId !== 'string' || userId.length === 0) throw validationError('Member id is required');
+    return this.store.transaction(() => {
+      const current = this.store.get<UserRow>('SELECT * FROM users WHERE id = ?', userId);
+      if (!current || current.role !== 'member') throw notFound('member_not_found', 'Member not found');
+      if (current.status !== 'active') {
+        throw conflict('invalid_member_status', 'Only active member accounts can be disabled', {
+          status: current.status,
+        });
+      }
+      const now = this.nowMs();
+      const nowText = iso(now);
+      this.store.run(
+        "UPDATE users SET status = 'disabled', updated_at = ? WHERE id = ? AND status = 'active'",
+        nowText,
+        userId,
+      );
+      this.store.run(
+        'UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',
+        nowText,
+        userId,
+      );
+      const groupAuth = new GroupAuthorizationService(this.store, { now: this.now });
+      groupAuth.recordGovernanceEvent('member.disabled', actor, {
+        userId,
+        username: current.username,
+        ...operatorAuditData(actor),
+      });
+      groupAuth.recomputeGroupsForUser(userId, actor, 'human_disabled');
+      const row = this.store.get<UserRow>('SELECT * FROM users WHERE id = ?', userId) as UserRow;
+      return publicMemberFromRow(row);
+    });
+  }
+
   listMembers(actor: Actor): PublicMember[] {
     const rows = this.store.all<UserRow>(
       `SELECT * FROM users
@@ -733,6 +782,7 @@ export class AccountService {
     );
     const session: PublicSession = {
       id: sessionId,
+      userId: user.id,
       username: user.username,
       role: user.role,
       rememberMe,

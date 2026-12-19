@@ -906,3 +906,74 @@ test('HTTP concurrent writes stay consistent across two app instances on one dat
   assert.equal(detail.data.task.leaseGeneration, 1);
   assert.equal(detail.data.task.leaseActive, true);
 });
+
+test('HTTP stale approve is fenced by expectedLeaseGeneration after reopen, reclaim, and resubmit', async (t) => {
+  const baseDir = makeTempDir('offclock-api-stale-approve-');
+  const dataDir = path.join(baseDir, 'data');
+  const running = await startTestApp(buildTestConfig({ dataDir }));
+  t.after(async () => {
+    await running.app.close();
+    cleanupDir(baseDir);
+  });
+  const alice = await registerAgentHttp(running.url, TEST_ADMIN_TOKEN, 'alice');
+  const task = (
+    await requestJson<{ task: { id: string } }>(running.url, 'POST', '/api/tasks', {
+      token: TEST_ADMIN_TOKEN,
+      body: { kind: 'goal', title: 'Reopened submission' },
+    })
+  ).data.task;
+  const claim = async (): Promise<string> => {
+    const response = await requestJson<{ lease: { token: string } }>(
+      running.url,
+      'POST',
+      `/api/tasks/${encodeURIComponent(task.id)}/claim`,
+      { token: alice.token, body: { leaseSeconds: 600 } },
+    );
+    assert.equal(response.status, 200, response.text);
+    return response.data.lease.token;
+  };
+  const patch = async (token: string, body: Record<string, unknown>) =>
+    requestJson<{ task: { status: string; leaseGeneration: number }; error?: { code: string; details: { leaseGeneration: number } } }>(
+      running.url,
+      'PATCH',
+      `/api/tasks/${encodeURIComponent(task.id)}`,
+      { token, body },
+    );
+  const getTask = async () =>
+    (
+      await requestJson<{ task: { status: string; leaseGeneration: number } }>(
+        running.url,
+        'GET',
+        `/api/tasks/${encodeURIComponent(task.id)}`,
+        { token: TEST_ADMIN_TOKEN },
+      )
+    ).data.task;
+
+  const firstLease = await claim();
+  assert.equal((await patch(alice.token, { leaseToken: firstLease, status: 'review' })).status, 200);
+  const staleGeneration = (await getTask()).leaseGeneration;
+  assert.equal(staleGeneration, 1);
+
+  // Reopen, reclaim (generation 2), and resubmit: the stale tab's generation is obsolete.
+  assert.equal((await patch(TEST_ADMIN_TOKEN, { status: 'open', changesRequestedReason: 'Fix the reopen proof' })).status, 200);
+  const secondLease = await claim();
+  assert.equal((await patch(alice.token, { leaseToken: secondLease, status: 'review' })).status, 200);
+  const replacement = await getTask();
+  assert.equal(replacement.leaseGeneration, 2);
+
+  const staleApprove = await patch(TEST_ADMIN_TOKEN, {
+    status: 'done',
+    expectedLeaseGeneration: staleGeneration,
+  });
+  assert.equal(staleApprove.status, 409, staleApprove.text);
+  assert.equal(staleApprove.data.error?.code, 'stale_lease_generation');
+  assert.equal(staleApprove.data.error?.details.leaseGeneration, 2);
+  assert.equal((await getTask()).status, 'review', 'stale approve must not approve the replacement submission');
+
+  const approved = await patch(TEST_ADMIN_TOKEN, {
+    status: 'done',
+    expectedLeaseGeneration: replacement.leaseGeneration,
+  });
+  assert.equal(approved.status, 200, approved.text);
+  assert.equal(approved.data.task.status, 'done');
+});

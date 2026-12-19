@@ -75,6 +75,48 @@ test('dictionary: en/zh key parity, placeholder parity, and non-empty values', (
   }
 });
 
+test('dictionary: board formal note describes formal status and authorized approval in both languages', () => {
+  assert.match(t('en', 'board.formalNote'), /Formal status is separate from lease activity/);
+  assert.match(t('zh', 'board.formalNote'), /正式状态与租约活跃是两回事/);
+  assert.match(t('en', 'board.formalNote'), /authorized approver/);
+  assert.match(t('zh', 'board.formalNote'), /授权审批人/);
+  for (const locale of ['en', 'zh']) {
+    assert.doesNotMatch(t(locale, 'board.formalNote'), /approved by admin/i);
+    assert.doesNotMatch(t(locale, 'board.formalNote'), /由管理员批准/);
+  }
+  assert.match(t('en', 'board.actionBlocked'), /\{count\} blocked/);
+  assert.match(t('zh', 'board.actionBlocked'), /\{count\} 个已阻塞/);
+});
+
+test('dictionary: review submission and waiting copy name the authorized decider, including agent representatives for grouped L1', () => {
+  assert.match(t('en', 'setup.workflowItem4'), /explicitly authorized group representative \(human or agent\)/);
+  assert.match(t('en', 'setup.workflowItem4'), /effective authorized human group representative/);
+  assert.match(t('zh', 'setup.workflowItem4'), /显式授权的组代表（真人或 agent）/);
+  assert.match(t('zh', 'setup.workflowItem4'), /有效授权的真人组代表/);
+  assert.doesNotMatch(t('en', 'setup.workflowItem4'), /only an admin on L1/);
+  assert.doesNotMatch(t('zh', 'setup.workflowItem4'), /只有 admin/);
+  const submissionAndWaitingKeys = [
+    'detail.submitReviewTitle',
+    'detail.submittedToast',
+    'detail.reviewWaitingAssignee',
+    'detail.reviewWaitingOther',
+    'detail.leaseClearedReviewNote',
+    'detail.gatesClearNote',
+  ];
+  for (const locale of ['en', 'zh']) {
+    for (const key of submissionAndWaitingKeys) {
+      const value = t(locale, key);
+      assert.doesNotMatch(value, /human review|人工评审|人工管理员|Waiting for an admin|等待管理员|an admin can mark done|管理员可以批准|管理员只能/, `${locale} ${key} must not imply an admin/human-only decision`);
+    }
+  }
+  for (const key of ['detail.reviewWaitingAssignee', 'detail.reviewWaitingOther', 'detail.leaseClearedReviewNote', 'detail.gatesClearNote']) {
+    assert.match(t('en', key), /explicitly authorized group representative/, `en ${key} names the grouped L1 representative`);
+    assert.match(t('en', key), /human or agent/, `en ${key} allows an agent representative for grouped L1`);
+    assert.match(t('zh', key), /显式授权的组代表/, `zh ${key} names the grouped L1 representative`);
+    assert.match(t('zh', key), /真人或 agent/, `zh ${key} allows an agent representative for grouped L1`);
+  }
+});
+
 test('dictionary: chat heading, subtitle, and direct/group labels are short and match the index fallback', async () => {
   assert.equal(t('en', 'chat.heading'), 'Team chat');
   assert.equal(t('zh', 'chat.heading'), '团队聊天');
@@ -236,7 +278,7 @@ test('locale switch preserves task drafts and waits for all pending actions', as
   ].join('\n'), {
     state, document: { documentElement: {}, querySelectorAll: () => [control], getElementById: () => ({ hidden: false }) },
     htmlLang, setButtonBusy: noop, applyStaticStrings: noop, syncLanguageButtons: noop,
-    renderActorChip: noop, renderInboxBadge: noop, renderInboxCallout: noop, renderOffclock: noop,
+    renderActorChip: noop, renderInboxBadge: noop, renderInboxCallout: noop,
     renderBoard: noop, openTaskDetail: () => { state.modal.draft = ''; },
   });
   const first = Promise.withResolvers();
@@ -276,7 +318,7 @@ test('app.js: locale is persisted, applied to <html lang>, and re-renders withou
   assert.doesNotMatch(setLocaleBody, /leaseTokens\.clear|sessionStorage/, 'lease tokens and session are preserved');
   assert.match(app, /state\.leaseTokens\.set\(taskId/, 'lease token storage is untouched by i18n');
   assert.doesNotMatch(app, /sessionStorage|SESSION_KEY|localStorage\.setItem\([^)]*token/i, 'browser session credentials are never cached in web storage');
-  assert.doesNotMatch(app, /Authorization/i, 'the browser relies on the HttpOnly cookie, not an Authorization token header');
+  assert.doesNotMatch(app, /Authorization\s*:/, 'the browser relies on the HttpOnly cookie, not an Authorization token header');
   assert.match(app, /credentials: 'same-origin'/);
   assert.match(app, /X-Offclock-Session/);
 });
@@ -285,7 +327,7 @@ test('app.js: dynamic UI goes through the dictionary, not hard-coded English or 
   const app = await readRepoFile('public/app.js');
   const hardcoded = app.match(/[\u4e00-\u9fff]/g) || [];
   assert.equal(hardcoded.length, 0, 'no hard-coded Chinese UI strings should remain in app.js');
-  for (const key of ['status.', 'priority.', 'offclock.', 'detail.', 'agents.', 'mail.', 'compose.', 'context.', 'setup.', 'empty.', 'create.']) {
+  for (const key of ['status.', 'priority.', 'detail.', 'agents.', 'mail.', 'compose.', 'context.', 'setup.', 'empty.', 'create.']) {
     assert.ok(app.includes(`'${key}`) || app.includes(`"${key}`) || app.includes(`\`${key}`) || app.includes(`tr('${key}`) || app.includes(`'${key}`), `app.js should reference the ${key}* keys`);
   }
   assert.doesNotMatch(app, /STATUS_META|PRIORITY_LABEL/, 'old hard-coded label maps are gone');
@@ -294,6 +336,23 @@ test('app.js: dynamic UI goes through the dictionary, not hard-coded English or 
 test('server: /i18n.js is served as a static file with a JavaScript content type', async () => {
   const server = await readRepoFile('src/app.ts');
   assert.match(server, /'\/i18n\.js': \{ file: 'i18n\.js', contentType: 'text\/javascript; charset=utf-8' \}/);
+});
+
+test('styles: mobile nav does not clip the More menu panel', async () => {
+  const css = await readRepoFile('public/styles.css');
+  const mobile = css.slice(css.indexOf('@media (max-width: 900px)'));
+  assert.match(mobile, /\.nav-tabs \{[^}]*overflow: visible;/s);
+  assert.match(mobile, /\.nav-tabs \{[^}]*flex-wrap: wrap;/s);
+  assert.doesNotMatch(mobile, /\.nav-tabs \{[^}]*overflow-x: auto;/s);
+  assert.match(mobile, /\.nav-menu-panel \{[^}]*left: auto;[^}]*right: 0;/s, 'mobile menu panel aligns to the right edge so it cannot overflow the viewport');
+  assert.match(css, /\.nav-menu-panel \{/);
+  assert.match(css, /\.board-action-hint \{/);
+  assert.doesNotMatch(css, /\.stat-card \{/);
+  assert.match(css, /\.board-columns \{[^}]*repeat\(auto-fit, minmax\(248px, 320px\)\)/s, 'desktop columns wrap responsively and cap single-column width');
+  assert.match(mobile, /\.board-columns \{[^}]*minmax\(0, 1fr\)/s, 'mobile columns stack vertically');
+  assert.match(mobile, /\.toolbar \{[^}]*flex-wrap: nowrap;/s, 'mobile filter stays on one row');
+  assert.match(mobile, /\.toolbar-label \{[^}]*white-space: nowrap;/s, 'status label does not orphan');
+  assert.match(css, /@media \(max-width: 1120px\) \{[^}]*\.topbar-inner \{[^}]*padding: 8px 16px;/s, '972px topbar is tightened');
 });
 
 test('styles: language switcher is styled and stays usable on small screens', async () => {

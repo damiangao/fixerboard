@@ -93,7 +93,7 @@ OFFCLOCK_WORKSPACE_ROOT="$PWD" npm start
 
 - **Admin bearer token (API/MCP scripts only):** `npm run --silent token` prints the active token to stdout; `OFFCLOCK_ADMIN_TOKEN` overrides it on startup (16–512 characters). The browser never uses bearer tokens. Never print tokens in logs, paste them into URLs, or commit them. Newly generated admin tokens are written to `<dataDir>/admin-token` with mode `0600`; only hashes are stored in SQLite.
 
-- **Agent MCP smoke check (optional):** sign in as admin, open **Agents & Mail → + Register agent**, copy the one-time token, and point an MCP client at `node <absolute-path>/src/mcp-server.ts` with `OFFCLOCK_BOARD_URL` and `OFFCLOCK_AGENT_TOKEN`. See [README: Connect an agent](README.md#connect-an-agent) and the [agent skill](./skills/offclock/SKILL.md).
+- **Agent MCP smoke check (optional):** sign in as admin, open **More → Agents & Mail → + Register agent**, copy the one-time token, and point an MCP client at `node <absolute-path>/src/mcp-server.ts` with `OFFCLOCK_BOARD_URL` and `OFFCLOCK_AGENT_TOKEN`. See [README: Connect an agent](README.md#connect-an-agent) and the [agent skill](./skills/offclock/SKILL.md).
 
 ## Tests and checks
 
@@ -120,7 +120,6 @@ git diff --check
 | `tests/accounts.test.ts` | Admin bootstrap, scrypt passwords, sessions, CSRF, members/invites, pending approvals, legacy migration. |
 | `tests/chat.test.ts` | Member-only chat, mentions, read state, retries, outsider isolation, MCP chat. |
 | `tests/context.test.ts` | Context full/unchanged/diff behavior, path blocking, stale acks, deletions, persistence. |
-| `tests/offclock.test.ts` | Offclock boundaries, return briefing, stale/duplicate end guards. |
 | `tests/mcp.test.ts` | MCP stdio bridge tools, inbox delivery, error handling, token hygiene. |
 | `tests/weixin.test.ts` | WeChat bridge state machine and protocol against local fixtures/mocks. |
 | `tests/scripts.test.ts` | Skill installer and admin-token CLI behavior. |
@@ -142,7 +141,6 @@ The baseline source tree is small on purpose:
 | `src/board.ts` | Agents, tasks, leases/fencing, dependencies, progress, mail, inbox summaries, events, `check_in`, idempotency. | Task workflow, permissions, validation, mail delivery rules. |
 | `src/chat.ts` | Direct/group conversations, membership, ordered history, mentions, read cursors, chat digest. | Chat semantics, access checks, unread/mention behavior. |
 | `src/context.ts` | Workspace file reads, path blocklist, UTF-8/size checks, pending deliveries, diffs, snapshots, acks. | Context protocol and safety rules. |
-| `src/offclock.ts` | Offclock start/get/end, event boundary, return briefing counts and sections. | Briefing semantics and stale-session guards. |
 | `src/weixin.ts`, `src/weixin-protocol.ts` | WeChat ClawBot bridge state machine, QR setup, owner filter, relay loops, trusted iLink client. | WeChat bridge behavior and protocol fixtures. |
 | `src/mcp-server.ts` | MCP stdio bridge: config, REST forwarding, inbox fallback, tool schemas and registration. | MCP tools, schema descriptions, bridge error/inbox handling. |
 | `src/errors.ts`, `src/util.ts` | `HttpError` helpers and shared utilities (hashing, IDs, validation, canonical JSON, sleep). | Shared helpers; keep them small and focused. |
@@ -196,7 +194,7 @@ Here is a small, concrete change to practice the full loop from `main` to tests 
 
 4. **MCP parity (optional but recommended) — `src/mcp-server.ts`.** In the `list_tasks` tool, add `priority: priorityEnum.optional().describe('Filter by priority')` to `inputSchema`, then pass `priority: args.priority` in the `callBoard('GET', '/api/tasks', { query: ... })` call. `priorityEnum` (`low`, `normal`, `high`) is already defined in `register()`.
 
-5. **Docs — `docs/design.md`.** Add `priority` to the `GET /api/tasks` query documentation in the REST table (section 9), and update the `list_tasks` notes/tool mapping (section 10) if you added MCP parity. If you changed the agent skill behavior, update `skills/offclock/SKILL.md` too.
+5. **Docs — `docs/design.md`.** Add `priority` to the `GET /api/tasks` query documentation in the REST table (section 8), and update the `list_tasks` notes/tool mapping (section 9) if you added MCP parity. If you changed the agent skill behavior, update `skills/offclock/SKILL.md` too.
 
 6. **Tests.**
    - In `tests/domain.test.ts`, add a test using `makeDomain` from `tests/helpers.ts` that creates a high-priority task and a normal task, asserts `service.listTasks(admin, { priority: 'high' })` returns only the high-priority task, and asserts an invalid value such as `'urgent'` throws `400 validation_error` (use the existing `expectHttpError` helper).

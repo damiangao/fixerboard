@@ -31,7 +31,7 @@ test('browser chat creation sends only agentId for registered agents and kind-on
 
   const app = await readFile(new URL('public/app.js', repo), 'utf8');
   assert.match(app, /from '\/chat-state\.js'/);
-  const modal = app.slice(app.indexOf('function openNewChatModal()'), app.indexOf('// Offclock (admin-only return briefing)'));
+  const modal = app.slice(app.indexOf('function openNewChatModal()'), app.indexOf('// Tasks + board'));
   assert.match(modal, /chatMemberPayload\(/);
   assert.doesNotMatch(modal, /agentName:\s*box\.dataset\.name/, 'new-chat modal must not send agentId and agentName together');
 });
@@ -883,4 +883,30 @@ test('runnable app.js send: completion re-enables the current replacement send b
   assert.equal(state.chat.sending.c1, undefined);
   assert.equal(oldButton.disabled, false);
   assert.equal(replacementButton.disabled, false, 'the current replacement button is re-enabled');
+});
+
+test('MVP reduction: disconnected WeChat setup is collapsed behind an admin entry, connected shows status and shared warning directly', async () => {
+  const app = await readFile(new URL('public/app.js', repo), 'utf8');
+  const panelSlice = app.slice(app.indexOf('function renderWeixinPanel'), app.indexOf('async function connectWeixin'));
+  assert.match(panelSlice, /id: 'weixin-config-toggle'/);
+  assert.match(panelSlice, /weixin\.configToggle/);
+  assert.match(panelSlice, /wx\.configOpen/);
+  assert.match(panelSlice, /if \(data\.connected\)/);
+  const connectedSlice = panelSlice.slice(panelSlice.indexOf('if (data.connected)'));
+  assert.match(panelSlice, /tr\('weixin\.sharedWarning'\)/);
+  assert.match(connectedSlice, /weixin\.ownerConfirmed/);
+  assert.match(panelSlice, /setupInProgress/);
+  assert.match(panelSlice, /if \(!showConfig\)/);
+  assert.match(panelSlice, /setupInProgress \? null : toggleConfigButton/, 'expanded setup keeps a collapse toggle outside the QR/PIN flow');
+  assert.match(panelSlice, /const showConfig = Boolean\(wx\.configOpen\) \|\| setupInProgress;/, 'error state follows configOpen so its toggle is not a dead control');
+  assert.doesNotMatch(panelSlice, /showConfig = Boolean\(wx\.configOpen\) \|\| setupInProgress \|\| data\.state === 'error'/);
+  assert.match(app, /wx\.configOpen = false/, 'connect/disconnect/pin reset setup to collapsed');
+  // Full setup (select/connect/QR/PIN) is still rendered once opened or while connecting.
+  for (const id of ['weixin-conversation-select', 'weixin-connect-btn', 'weixin-qr', 'weixin-pin-input']) {
+    assert.ok(panelSlice.includes(`id: '${id}'`), `full setup still renders ${id}`);
+  }
+  for (const key of ['weixin.configToggle']) {
+    assert.notEqual(t('en', key), key);
+    assert.notEqual(t('zh', key), key);
+  }
 });

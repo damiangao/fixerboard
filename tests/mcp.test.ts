@@ -30,6 +30,7 @@ const EXPECTED_TOOLS = [
   'release_task',
   'post_progress',
   'update_task_status',
+  'decide_task',
   'add_dependency',
   'remove_dependency',
   'list_agents',

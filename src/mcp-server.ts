@@ -229,6 +229,12 @@ function createBridge(config: BridgeConfig): {
     const kindEnum = z.enum(['goal', 'task']);
     const priorityEnum = z.enum(['low', 'normal', 'high']);
     const priority = priorityEnum.optional().describe('low, normal, or high (default normal)');
+    const authorizationLevelEnum = z.enum(['L1', 'L2', 'L3']);
+    const authorizationLevel = authorizationLevelEnum.optional().describe('L1 legacy, L2 human-owned completion, L3 formal status human-only with agent reports (default L1, independent of priority)');
+    const remainingWork = z.string().max(4000).optional().describe('Remaining work report (agent execution report on L3)');
+    const resourceRefs = z.array(z.string().min(1).max(500)).max(50).optional().describe('Resource reference strings (agent execution report on L3)');
+    const deadlineAt = z.union([z.string(), z.number()]).optional().describe('Deadline ISO date string or epoch milliseconds within the valid Date range');
+    const responsibleGroupId = z.string().min(1).optional().describe('Responsible group conversation id (group chat)');
 
     server.registerTool(
       'board_health',
@@ -271,12 +277,14 @@ function createBridge(config: BridgeConfig): {
       'list_tasks',
       {
         title: 'List tasks',
-        description: 'List board tasks with optional filters. Includes parentId, assignee, lease state, progress, and unfinished child/dependency counts.',
+        description: 'List board tasks with optional filters. Includes parentId, assignee, lease state, progress, unfinished child/dependency counts, authorizationLevel, responsibleGroupId, remainingWork, resourceRefs, deadlineAt, and human executor when present.',
         inputSchema: {
           status: statusEnum.optional(),
           kind: kindEnum.optional(),
           parentId: z.string().optional().describe("Task id, or 'root' for top-level goals/tasks"),
-          assignee: z.enum(['me', 'unassigned', 'any']).optional().describe("Filter by assignee; 'me' uses your token identity"),
+          assignee: z.enum(['me', 'unassigned', 'any']).optional().describe("Filter by assignee; 'me' uses your token identity; 'unassigned' excludes tasks owned by a human takeover executor or awaiting human takeover"),
+          authorizationLevel: authorizationLevelEnum.optional(),
+          responsibleGroupId: z.string().optional(),
           limit: z.number().int().min(1).max(500).optional(),
           offset: z.number().int().min(0).max(100000).optional(),
         },
@@ -288,6 +296,8 @@ function createBridge(config: BridgeConfig): {
             kind: args.kind,
             parentId: args.parentId,
             assignee: args.assignee,
+            authorizationLevel: args.authorizationLevel,
+            responsibleGroupId: args.responsibleGroupId,
             limit: args.limit,
             offset: args.offset,
           },
@@ -312,11 +322,16 @@ function createBridge(config: BridgeConfig): {
       'create_goal',
       {
         title: 'Create goal',
-        description: 'Publish a top-level goal. Idempotency-Key via idempotencyKey prevents duplicate goals on retry.',
+        description: 'Publish a top-level goal. Idempotency-Key via idempotencyKey prevents duplicate goals on retry. Authorization fields are shared with REST and enforced server-side.',
         inputSchema: {
           title: z.string().min(1).max(200),
           description: z.string().max(20000).optional(),
           priority,
+          authorizationLevel,
+          responsibleGroupId,
+          remainingWork,
+          resourceRefs,
+          deadlineAt,
           dependsOn: z.array(z.string()).max(50).optional(),
           idempotencyKey: z.string().max(128).optional(),
         },
@@ -327,6 +342,11 @@ function createBridge(config: BridgeConfig): {
           title: args.title,
           description: args.description,
           priority: args.priority,
+          authorizationLevel: args.authorizationLevel,
+          responsibleGroupId: args.responsibleGroupId,
+          remainingWork: args.remainingWork,
+          resourceRefs: args.resourceRefs,
+          deadlineAt: args.deadlineAt,
           dependsOn: args.dependsOn,
         });
         return toolResult(await callBoard('POST', '/api/tasks', { body, idempotencyKey: args.idempotencyKey }));
@@ -337,12 +357,17 @@ function createBridge(config: BridgeConfig): {
       'create_task',
       {
         title: 'Create task or subtask',
-        description: 'Create a task, optionally as a subtask of parentId. Use dependsOn to declare task dependencies; cycles in the combined completion graph (explicit dependencies plus parent→child completion gates) and dependencies on missing tasks are rejected.',
+        description: 'Create a task, optionally as a subtask of parentId. Use dependsOn to declare task dependencies; cycles in the combined completion graph (explicit dependencies plus parent→child completion gates) and dependencies on missing tasks are rejected. Authorization fields are shared with REST and enforced server-side.',
         inputSchema: {
           title: z.string().min(1).max(200),
           description: z.string().max(20000).optional(),
           parentId: z.string().optional(),
           priority,
+          authorizationLevel,
+          responsibleGroupId,
+          remainingWork,
+          resourceRefs,
+          deadlineAt,
           dependsOn: z.array(z.string()).max(50).optional(),
           idempotencyKey: z.string().max(128).optional(),
         },
@@ -354,6 +379,11 @@ function createBridge(config: BridgeConfig): {
           description: args.description,
           parentId: args.parentId,
           priority: args.priority,
+          authorizationLevel: args.authorizationLevel,
+          responsibleGroupId: args.responsibleGroupId,
+          remainingWork: args.remainingWork,
+          resourceRefs: args.resourceRefs,
+          deadlineAt: args.deadlineAt,
           dependsOn: args.dependsOn,
         });
         return toolResult(await callBoard('POST', '/api/tasks', { body, idempotencyKey: args.idempotencyKey }));
@@ -364,16 +394,18 @@ function createBridge(config: BridgeConfig): {
       'update_task',
       {
         title: 'Update task details',
-        description: 'Edit title, description, or priority. Allowed for the task creator or admin. Agent creators are locked out of metadata edits while a task is in review (admin edits in review are the explicit exception); terminal tasks are immutable.',
+        description: 'Edit title, description, priority, responsible group, or deadline. Allowed for the task creator or admin. Agent creators are locked out of metadata edits while a task is in review (admin edits in review are the explicit exception); terminal tasks are immutable. Changing responsibleGroupId on an already-grouped task requires the current group\u2019s explicitly authorized effective representative (human or agent for L1; effective authorized human only for L2/L3, bearer tokens cannot substitute); ungrouped L2/L3 requires a session-admin human and ungrouped L1 keeps legacy metadata permissions. A responsible-group change and a formal status change must not share one request. Authorization level cannot be changed here.',
         inputSchema: {
           taskId: z.string().min(1),
           title: z.string().min(1).max(200).optional(),
           description: z.string().max(20000).optional(),
           priority: priorityEnum.optional(),
+          responsibleGroupId: z.string().max(100).optional().describe('Group conversation id, or empty string to clear (grouped changes require the current group effective representative; ungrouped L2/L3 requires a session-admin human)'),
+          deadlineAt: z.union([z.string(), z.number()]).optional().describe('Deadline ISO date string or epoch milliseconds within the valid Date range, or empty string to clear'),
         },
       },
       withGuard(async (args) => {
-        const body = definedObject({ title: args.title, description: args.description, priority: args.priority });
+        const body = definedObject({ title: args.title, description: args.description, priority: args.priority, responsibleGroupId: args.responsibleGroupId, deadlineAt: args.deadlineAt });
         return toolResult(await callBoard('PATCH', `/api/tasks/${encodeId(args.taskId)}`, { body }));
       }),
     );
@@ -382,7 +414,7 @@ function createBridge(config: BridgeConfig): {
       'claim_task',
       {
         title: 'Claim task',
-        description: 'Atomically claim an open task and start an in_progress lease. Returns a per-claim lease.token (fencing token) in lease.token plus lease.generation; keep lease.token in your working context and pass it to renew_lease, release_task, post_progress, and update_task_status. Expired leases are reclaimed to open and old lease tokens are rejected.',
+        description: 'Atomically claim an open task and start an execution lease. Returns a per-claim lease.token (fencing token) in lease.token plus lease.generation; keep lease.token in your working context and pass it to renew_lease, release_task, post_progress, and update_task_status. On L1/L2 claiming moves the task to in_progress and expired leases are reclaimed to open; on L3 claiming only grants execution (formal status stays unchanged), and a lost L3 generation awaits human takeover instead of being claimable again. Old lease tokens are rejected.',
         inputSchema: {
           taskId: z.string().min(1),
           leaseSeconds: z.number().int().min(5).max(3600).optional().describe('Lease duration in seconds (5-3600, default server value 900)'),
@@ -415,7 +447,7 @@ function createBridge(config: BridgeConfig): {
       'release_task',
       {
         title: 'Release task claim',
-        description: 'Release your active lease, returning the task to open and invalidating the leaseToken. Requires the exact leaseToken.',
+        description: 'Release your active lease and invalidate the leaseToken. On L1/L2 the task returns to open; on L3 release clears execution only and keeps the formal status. Requires the exact leaseToken.',
         inputSchema: { taskId: z.string().min(1), leaseToken: z.string().min(1) },
       },
       withGuard(async (args) => {
@@ -431,12 +463,14 @@ function createBridge(config: BridgeConfig): {
       'post_progress',
       {
         title: 'Post task progress',
-        description: 'Append a progress note and optionally update progress (0-100). Requires the active leaseToken; use status review via update_task_status to submit for human review.',
+        description: 'Append a progress note and optionally update progress (0-100, including 100), remainingWork, and resourceRefs. Requires the active leaseToken; use status review via update_task_status to submit for review. The review decision is made by the authorized decider (an explicitly authorized group representative, human or agent, for grouped L1; an effective authorized human group representative for grouped L2/L3; an admin for ungrouped tasks). On L3 this records execution reports only and never changes formal status. Human takeover is session-only and intentionally has no MCP tool.',
         inputSchema: {
           taskId: z.string().min(1),
           leaseToken: z.string().min(1),
           message: z.string().min(1).max(4000),
           progress: z.number().int().min(0).max(100).optional(),
+          remainingWork,
+          resourceRefs,
         },
       },
       withGuard(async (args) => {
@@ -444,6 +478,8 @@ function createBridge(config: BridgeConfig): {
           leaseToken: args.leaseToken,
           message: args.message,
           progress: args.progress,
+          remainingWork: args.remainingWork,
+          resourceRefs: args.resourceRefs,
         });
         return toolResult(await callBoard('POST', `/api/tasks/${encodeId(args.taskId)}/progress`, { body }));
       }),
@@ -453,13 +489,15 @@ function createBridge(config: BridgeConfig): {
       'update_task_status',
       {
         title: 'Update task status',
-        description: 'Move an actively leased task to in_progress, blocked, or review. Submitting review requires all children and dependencies to be done/cancelled, sets progress to 100, clears the lease, and waits for a human admin to approve done or reopen. While in review, agents cannot edit metadata/dependencies/children. Requires leaseToken.',
+        description: 'Move an actively leased task to in_progress, blocked, or review. On L1/L2, submitting review requires all children and dependencies to be done/cancelled, sets progress to 100, clears the lease, and waits for an authorized decision: grouped L1 accepts an explicitly authorized effective human or agent representative; grouped L2 requires an effective authorized human representative; ungrouped L1 keeps legacy admin; ungrouped L2 completion requires a signed-in admin. While in review, agents cannot edit metadata/dependencies/children; only the authorized decider can return it to open or decide it. On L3 this records only an execution report (including 100%, even when the reported status equals the current formal status) and never changes formal status or the lease. Requires leaseToken.',
         inputSchema: {
           taskId: z.string().min(1),
           leaseToken: z.string().min(1),
           status: z.enum(['in_progress', 'blocked', 'review']),
           progress: z.number().int().min(0).max(100).optional(),
           note: z.string().min(1).max(4000).optional(),
+          remainingWork,
+          resourceRefs,
         },
       },
       withGuard(async (args) => {
@@ -468,8 +506,28 @@ function createBridge(config: BridgeConfig): {
           status: args.status,
           progress: args.progress,
           note: args.note,
+          remainingWork: args.remainingWork,
+          resourceRefs: args.resourceRefs,
         });
         return toolResult(await callBoard('PATCH', `/api/tasks/${encodeId(args.taskId)}`, { body }));
+      }),
+    );
+
+    server.registerTool(
+      'decide_task',
+      {
+        title: 'Decide reviewed task',
+        description: 'Lease-independent representative decision: move a non-terminal task to done (only from review with clear completion gates), open (return a review task for changes), or cancelled. Returning a review task to open requires a non-empty changesRequestedReason stating what must change; the reason is saved with the return so the next worker sees why the task came back. Group L1 accepts explicitly authorized human or agent representatives; group L2/L3 accept only effective authorized human representatives (agent tokens cannot decide L2/L3). Ungrouped tasks keep legacy admin/session behavior. Frozen tasks and outdated lease generations are rejected by the same server-side rules as REST.',
+        inputSchema: {
+          taskId: z.string().min(1),
+          status: z.enum(['done', 'open', 'cancelled']),
+          expectedLeaseGeneration: z.number().int().min(0).optional().describe('Optional optimistic generation fence from the task detail'),
+          changesRequestedReason: z.string().min(1).max(4000).optional().describe('Required when status is open and the task is in review; rejected for any other decision'),
+        },
+      },
+      withGuard(async (args) => {
+        const body = definedObject({ status: args.status, expectedLeaseGeneration: args.expectedLeaseGeneration, changesRequestedReason: args.changesRequestedReason });
+        return toolResult(await callBoard('POST', `/api/tasks/${encodeId(args.taskId)}/decision`, { body }));
       }),
     );
 
